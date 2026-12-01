@@ -1,0 +1,33 @@
+[package]
+name = "fhevm"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+itertools = "0.14.0"
+poulpy-hal = {workspace = true}
+poulpy-core = {workspace = true}
+poulpy-cpu-avx = {workspace = true}
+poulpy-cpu-portable = {workspace = true}
+poulpy-bin-fhe = {workspace = true}
+rand_core = "0.10.1"
+strum = "0.27.2"
+strum_macros = "0.27.2"
+paste = "1.0.15"
+
+[dev-dependencies]
+criterion = "0.7.0"
+rayon = "1.11.0"
+plotters = { version = "0.3.6", features = ["svg_backend"] }
+
+# The AVX-512 backends for the tests and benchmarks, only in builds with
+# RUSTFLAGS="-C target-feature=+avx512f".
+[target.'cfg(all(target_arch = "x86_64", target_feature = "avx512f"))'.dev-dependencies]
+poulpy-cpu-avx512 = {workspace = true}
+
+[profile.release]
+debug = true
+
+[[bench]]
+name = "cycle"
+harness = false

@@ -1,0 +1,1377 @@
+use std::{collections::HashMap, time::Instant};
+
+#[allow(unused_imports)]
+use crate::backend::prelude::*;
+use crate::{
+    backend::{PhantomBackend, PhantomBootstrapModule, PhantomModule},
+    debug::InterpreterDebug,
+    measure_duration,
+    memory::Memory,
+    parameters::CryptographicParameters,
+    prepare::PrepareMultiple,
+    ram_offset::ram_offset,
+    ram_update::Store,
+    rd_update::{align_loaded_word, eval_ops_parallel},
+    update_pc, Measurement, Measurements, RAM_UPDATE_OP_LIST, RD_UPDATE, RD_UPDATE_RV32I_OP_LIST,
+};
+
+use poulpy_hal::{
+    layouts::{Module, ScratchArena},
+    source::Source,
+    AlignedBuf,
+};
+
+use poulpy_bin_fhe::{
+    bdd_arithmetic::{BDDKeyHelper, BDDKeyInfos, FheUint, FheUintIdentity, FheUintPrepared},
+    blind_rotation::BlindRotationAlgo,
+};
+use poulpy_core::layouts::{
+    GGSWLayout, GLWEInfos, GLWELayout, GLWESecretPrepared, GLWESecretPreparedToBackendRef,
+    GetAutomorphismKey,
+};
+
+use crate::instructions::InstructionsParser;
+
+pub enum InstructionSet {
+    RV32M,
+    RV32I,
+}
+
+pub struct Interpreter<BE: PhantomBackend> {
+    pub(crate) cycle: u32,
+    pub(crate) vm_debug: Option<InterpreterDebug>,
+
+    pub(crate) verbose_timings: bool,
+    pub(crate) threads: usize,
+    pub(crate) measurements: Measurements,
+
+    pub(crate) instruction_set: InstructionSet,
+
+    // ROM
+    pub(crate) rom_bits_size: usize,
+    pub(crate) rom_size: usize,
+    pub(crate) imm_rom: Memory,
+    pub(crate) rs1_rom: Memory,
+    pub(crate) rs2_rom: Memory,
+    pub(crate) rd_rom: Memory,
+    pub(crate) rdu_rom: Memory,
+    pub(crate) mu_rom: Memory,
+    pub(crate) pcu_rom: Memory,
+
+    // Registers
+    pub(crate) reg_bit_size: usize,
+    pub(crate) registers: Memory,
+
+    // RAM
+    pub(crate) ram_bit_size: usize, // log2(#items)
+    pub(crate) ram_size: usize,
+    pub(crate) ram: Memory,
+    pub(crate) ram_addr_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) ram_val_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    /// The loaded word rotated so that byte `ram_addr & 3` is at byte 0, as
+    /// the byte and halfword loads read it.
+    pub(crate) ram_val_aligned_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) ram_addr_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
+    pub(crate) ram_val_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
+
+    // PC
+    pub(crate) pc_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) pc_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
+
+    // RS1
+    pub(crate) rs1_addr_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) rs1_addr_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
+    pub(crate) rs1_val_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) rs1_val_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
+
+    // RS2
+    pub(crate) rs2_addr_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) rs2_addr_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
+    pub(crate) rs2_val_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) rs2_val_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
+
+    // IMM
+    pub(crate) imm_val_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) imm_val_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
+
+    // RD
+    pub(crate) rd_addr_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) rd_addr_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
+    pub(crate) rd_val_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) rd_val_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
+
+    // OP ID GLWE
+    pub(crate) rdu_val_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) rdu_val_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
+    pub(crate) mu_val_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) mu_val_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
+    pub(crate) pcu_val_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) pcu_val_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
+}
+
+impl<BE: PhantomBackend> Interpreter<BE> {
+    pub fn new(params: &CryptographicParameters<BE>, rom_size: usize, ram_size: usize) -> Self
+    where
+        Module<BE>: PhantomModule<BE>,
+    {
+        Self::new_internal::<false>(params, rom_size, ram_size)
+    }
+
+    pub fn new_with_debug(
+        params: &CryptographicParameters<BE>,
+        rom_size: usize,
+        ram_size: usize,
+    ) -> Self
+    where
+        Module<BE>: PhantomModule<BE>,
+    {
+        Self::new_internal::<true>(params, rom_size, ram_size)
+    }
+
+    fn new_internal<const DEBUG: bool>(
+        params: &CryptographicParameters<BE>,
+        rom_size: usize,
+        ram_size: usize,
+    ) -> Self
+    where
+        Module<BE>: PhantomModule<BE>,
+    {
+        let module: &Module<BE> = params.module();
+        let rom_infos: &GLWELayout = &params.rom_infos();
+        let ram_infos: &GLWELayout = &params.ram_infos();
+
+        let imm_rom: Memory = Memory::alloc(module, rom_infos, 32, rom_size);
+        let rs1_rom: Memory = Memory::alloc(module, rom_infos, 32, rom_size);
+        let rs2_rom: Memory = Memory::alloc(module, rom_infos, 32, rom_size);
+        let rd_rom: Memory = Memory::alloc(module, rom_infos, 32, rom_size);
+        let rdu_rom: Memory = Memory::alloc(module, rom_infos, 32, rom_size);
+        let mu_rom: Memory = Memory::alloc(module, rom_infos, 32, rom_size);
+        let pcu_rom: Memory = Memory::alloc(module, rom_infos, 32, rom_size);
+
+        let registers: Memory = Memory::alloc(module, ram_infos, 32, 32);
+        let ram: Memory = Memory::alloc(module, ram_infos, 32, ram_size);
+
+        let fhe_uint_infos: &GLWELayout = &params.fhe_uint_infos();
+        let fhe_uint_prepared_infos: &GGSWLayout = &params.fhe_uint_prepared_infos();
+
+        let vm_debug: Option<InterpreterDebug> = if DEBUG {
+            Some(InterpreterDebug::new(rom_size, ram_size))
+        } else {
+            None
+        };
+
+        Self {
+            vm_debug,
+            verbose_timings: false,
+            threads: 1,
+            instruction_set: InstructionSet::RV32I,
+            measurements: Measurements::new(),
+            imm_rom,
+            rs1_rom,
+            rs2_rom,
+            rd_rom,
+            rdu_rom,
+            mu_rom,
+            pcu_rom,
+            registers,
+            ram,
+            ram_size,
+            rom_size,
+            cycle: 0,
+            ram_bit_size: (usize::BITS - (ram_size - 1).leading_zeros()) as usize,
+            rom_bits_size: (usize::BITS - (rom_size - 1).leading_zeros()) as usize,
+            reg_bit_size: 5,
+            ram_addr_fhe_uint_prepared: FheUintPrepared::alloc_from_infos(
+                module,
+                fhe_uint_prepared_infos,
+            ),
+            rd_val_fhe_uint: FheUint::alloc_from_infos(module, fhe_uint_infos),
+            ram_val_fhe_uint: FheUint::alloc_from_infos(module, fhe_uint_infos),
+            ram_val_aligned_fhe_uint: FheUint::alloc_from_infos(module, fhe_uint_infos),
+            pcu_val_fhe_uint_prepared: FheUintPrepared::alloc_from_infos(
+                module,
+                fhe_uint_prepared_infos,
+            ),
+            mu_val_fhe_uint_prepared: FheUintPrepared::alloc_from_infos(
+                module,
+                fhe_uint_prepared_infos,
+            ),
+            rdu_val_fhe_uint_prepared: FheUintPrepared::alloc_from_infos(
+                module,
+                fhe_uint_prepared_infos,
+            ),
+            pc_fhe_uint: FheUint::alloc_from_infos(module, fhe_uint_infos),
+            rs1_addr_fhe_uint: FheUint::alloc_from_infos(module, fhe_uint_infos),
+            rs2_addr_fhe_uint: FheUint::alloc_from_infos(module, fhe_uint_infos),
+            rs1_addr_fhe_uint_prepared: FheUintPrepared::alloc_from_infos(
+                module,
+                fhe_uint_prepared_infos,
+            ),
+            rs2_addr_fhe_uint_prepared: FheUintPrepared::alloc_from_infos(
+                module,
+                fhe_uint_prepared_infos,
+            ),
+            rd_addr_fhe_uint: FheUint::alloc_from_infos(module, fhe_uint_infos),
+            rd_addr_fhe_uint_prepared: FheUintPrepared::alloc_from_infos(
+                module,
+                fhe_uint_prepared_infos,
+            ),
+            rdu_val_fhe_uint: FheUint::alloc_from_infos(module, fhe_uint_infos),
+            mu_val_fhe_uint: FheUint::alloc_from_infos(module, fhe_uint_infos),
+            pcu_val_fhe_uint: FheUint::alloc_from_infos(module, fhe_uint_infos),
+            rs1_val_fhe_uint: FheUint::alloc_from_infos(module, fhe_uint_infos),
+            rs2_val_fhe_uint: FheUint::alloc_from_infos(module, fhe_uint_infos),
+            imm_val_fhe_uint: FheUint::alloc_from_infos(module, fhe_uint_infos),
+            ram_addr_fhe_uint: FheUint::alloc_from_infos(module, fhe_uint_infos),
+            rs1_val_fhe_uint_prepared: FheUintPrepared::alloc_from_infos(
+                module,
+                fhe_uint_prepared_infos,
+            ),
+            rs2_val_fhe_uint_prepared: FheUintPrepared::alloc_from_infos(
+                module,
+                fhe_uint_prepared_infos,
+            ),
+            imm_val_fhe_uint_prepared: FheUintPrepared::alloc_from_infos(
+                module,
+                fhe_uint_prepared_infos,
+            ),
+            pc_fhe_uint_prepared: FheUintPrepared::alloc_from_infos(
+                module,
+                fhe_uint_prepared_infos,
+            ),
+            ram_val_fhe_uint_prepared: FheUintPrepared::alloc_from_infos(
+                module,
+                fhe_uint_prepared_infos,
+            ),
+            rd_val_fhe_uint_prepared: FheUintPrepared::alloc_from_infos(
+                module,
+                fhe_uint_prepared_infos,
+            ),
+        }
+    }
+
+    pub fn set_verbose_timings(&mut self, verbose_timings: bool) {
+        self.verbose_timings = verbose_timings;
+    }
+
+    pub fn set_threads(&mut self, threads: usize) {
+        self.threads = threads;
+    }
+
+    pub fn threads(&self) -> usize {
+        self.threads
+    }
+
+    pub fn instructions_encrypt_sk<S>(
+        &mut self,
+        module: &Module<BE>,
+        instructions: &InstructionsParser,
+        sk_prepared: &S,
+        source_xa: &mut Source,
+        source_xe: &mut Source,
+        scratch: &mut ScratchArena<'_, BE>,
+    ) where
+        Module<BE>: PhantomModule<BE>,
+        S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
+    {
+        if let Some(vm_debug) = &mut self.vm_debug {
+            vm_debug.set_instructions(instructions)
+        }
+
+        let rom_size = self.rom_size;
+
+        let mut data_ram_rs1: Vec<u32> = vec![0u32; rom_size];
+        let mut data_ram_rs2: Vec<u32> = vec![0u32; rom_size];
+        let mut data_ram_rd: Vec<u32> = vec![0u32; rom_size];
+        let mut data_ram_imm: Vec<u32> = vec![0u32; rom_size];
+        let mut data_ram_rdu: Vec<u32> = vec![0u32; rom_size];
+        let mut data_ram_mu: Vec<u32> = vec![0u32; rom_size];
+        let mut data_ram_pcu: Vec<u32> = vec![0u32; rom_size];
+
+        for i in 0..instructions.instructions.len() {
+            data_ram_imm[i] = instructions.get_raw(i).get_imm() as u32;
+            let (rs2, rs1, rd) = instructions.get_raw(i).get_registers();
+            data_ram_rs1[i] = rs1 as u32;
+            data_ram_rs2[i] = rs2 as u32;
+            data_ram_rd[i] = rd as u32;
+            let (rdu, mu, pcu) = instructions.get_raw(i).get_opid();
+            data_ram_rdu[i] = rdu as u32;
+            data_ram_mu[i] = mu as u32;
+            data_ram_pcu[i] = pcu as u32;
+        }
+
+        self.rs1_rom.encrypt_sk(
+            module,
+            &data_ram_rs1,
+            sk_prepared,
+            source_xa,
+            source_xe,
+            scratch,
+        );
+        self.rs2_rom.encrypt_sk(
+            module,
+            &data_ram_rs2,
+            sk_prepared,
+            source_xa,
+            source_xe,
+            scratch,
+        );
+        self.rd_rom.encrypt_sk(
+            module,
+            &data_ram_rd,
+            sk_prepared,
+            source_xa,
+            source_xe,
+            scratch,
+        );
+        self.imm_rom.encrypt_sk(
+            module,
+            &data_ram_imm,
+            sk_prepared,
+            source_xa,
+            source_xe,
+            scratch,
+        );
+
+        self.rdu_rom.encrypt_sk(
+            module,
+            &data_ram_rdu,
+            sk_prepared,
+            source_xa,
+            source_xe,
+            scratch,
+        );
+        self.mu_rom.encrypt_sk(
+            module,
+            &data_ram_mu,
+            sk_prepared,
+            source_xa,
+            source_xe,
+            scratch,
+        );
+        self.pcu_rom.encrypt_sk(
+            module,
+            &data_ram_pcu,
+            sk_prepared,
+            source_xa,
+            source_xe,
+            scratch,
+        );
+    }
+
+    pub fn init_registers<S>(
+        &mut self,
+        module: &Module<BE>,
+        data: &[u32],
+        sk_prepared: &S,
+        source_xa: &mut Source,
+        source_xe: &mut Source,
+        scratch: &mut ScratchArena<'_, BE>,
+    ) where
+        Module<BE>: PhantomModule<BE>,
+        S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
+    {
+        self.registers
+            .encrypt_sk(module, data, sk_prepared, source_xa, source_xe, scratch);
+    }
+
+    pub fn ram_encrypt_sk<S>(
+        &mut self,
+        module: &Module<BE>,
+        data: &[u32],
+        sk_prepared: &S,
+        source_xa: &mut Source,
+        source_xe: &mut Source,
+        scratch: &mut ScratchArena<'_, BE>,
+    ) where
+        Module<BE>: PhantomModule<BE>,
+        S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
+    {
+        assert!(data.len() <= self.ram.size());
+
+        if let Some(vm_debug) = &mut self.vm_debug {
+            vm_debug.set_ram(data);
+        }
+
+        self.ram
+            .encrypt_sk(module, data, sk_prepared, source_xa, source_xe, scratch);
+    }
+
+    pub fn ram_decrypt<S>(
+        &mut self,
+        module: &Module<BE>,
+        data_decrypted: &mut [u32],
+        sk_prepared: &S,
+        scratch: &mut ScratchArena<'_, BE>,
+    ) where
+        Module<BE>: PhantomModule<BE>,
+        S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
+    {
+        assert_eq!(data_decrypted.len(), self.ram.size());
+
+        self.ram
+            .decrypt(module, data_decrypted, sk_prepared, scratch);
+    }
+
+    pub fn cycle<BRA, H>(
+        &mut self,
+        module: &Module<BE>,
+        keys: &H,
+        scratch: &mut ScratchArena<'_, BE>,
+    ) where
+        BRA: BlindRotationAlgo,
+        Module<BE>: PhantomBootstrapModule<BRA, BE>,
+        H: Sync + BDDKeyHelper<AlignedBuf, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
+    {
+        self.cycle_internal(
+            module,
+            keys,
+            None::<&GLWESecretPrepared<AlignedBuf, BE>>,
+            scratch,
+        );
+    }
+
+    pub fn cycle_debug<BRA, H, S>(
+        &mut self,
+        module: &Module<BE>,
+        keys: &H,
+        sk: &S,
+        scratch: &mut ScratchArena<'_, BE>,
+    ) where
+        BRA: BlindRotationAlgo,
+        Module<BE>: PhantomBootstrapModule<BRA, BE>,
+        H: Sync + BDDKeyHelper<AlignedBuf, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
+        S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
+    {
+        self.cycle_internal(module, keys, Some(sk), scratch);
+    }
+
+    fn cycle_internal<BRA, H, S>(
+        &mut self,
+        module: &Module<BE>,
+        keys: &H,
+        sk: Option<&S>,
+        scratch: &mut ScratchArena<'_, BE>,
+    ) where
+        BRA: BlindRotationAlgo,
+        Module<BE>: PhantomBootstrapModule<BRA, BE>,
+        H: Sync + BDDKeyHelper<AlignedBuf, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
+        S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
+    {
+        let threads = self.threads;
+        let mut this_cycle_measurement = Measurement::new();
+
+        let start_cycle_time = Instant::now();
+        // Retrive instructions components:
+        // - addresses=[rs1, rs2, rd]
+        // - imm
+        // - opids=[rdu, mu, pcu]
+        if self.verbose_timings {
+            println!();
+            println!(">>>>>>>>> CYCLE[{:03}] <<<<<<<<<<<", self.cycle);
+        }
+
+        // Skip preparing PC if first cycle
+        if self.cycle != 0 {
+            let start_time_pc_prepare = if self.verbose_timings {
+                Some(Instant::now())
+            } else {
+                None
+            };
+            module.prepare_multiple_fheuint(
+                threads,
+                &mut vec![&mut self.pc_fhe_uint_prepared],
+                vec![&self.pc_fhe_uint],
+                vec![self.rom_bits_size + 2], // PC is 4bytes aligned
+                keys,
+                scratch,
+            );
+            if self.verbose_timings {
+                this_cycle_measurement.time_prepare_pc =
+                    Instant::now().duration_since(start_time_pc_prepare.unwrap());
+            }
+        }
+
+        self.read_and_prepare_instruction_components(
+            threads,
+            module,
+            keys,
+            sk,
+            scratch,
+            &mut this_cycle_measurement,
+        );
+
+        // Reads Register[rs1] and Register[rs2]
+        self.read_and_prepare_registers(
+            threads,
+            module,
+            keys,
+            sk,
+            scratch,
+            &mut this_cycle_measurement,
+        );
+
+        self.read_ram(
+            threads,
+            module,
+            keys,
+            sk,
+            scratch,
+            &mut this_cycle_measurement,
+        );
+
+        // Evaluates arithmetic over Register[rs1], Register[rs2], imm and pc
+        match self.instruction_set {
+            InstructionSet::RV32M => unimplemented!(),
+            InstructionSet::RV32I => self.update_registers(
+                threads,
+                module,
+                RD_UPDATE_RV32I_OP_LIST,
+                keys,
+                sk,
+                scratch,
+                &mut this_cycle_measurement,
+            ),
+        };
+
+        // Stores value in Ram[rs2 + imm + offset]
+        self.update_ram(
+            threads,
+            module,
+            keys,
+            sk,
+            scratch,
+            &mut this_cycle_measurement,
+        );
+
+        // Updates PC
+        self.update_pc(
+            threads,
+            module,
+            keys,
+            sk,
+            scratch,
+            &mut this_cycle_measurement,
+        );
+
+        let end_cycle_time: Instant = Instant::now();
+        let total_cycle_time: std::time::Duration = end_cycle_time.duration_since(start_cycle_time);
+        this_cycle_measurement.total_cycle_time = total_cycle_time;
+
+        self.measurements
+            .cycle_measurements
+            .push(this_cycle_measurement);
+
+        self.print_timings(self.cycle as usize);
+
+        self.cycle += 1;
+    }
+
+    pub(crate) fn read_and_prepare_instruction_components<BRA, H, S>(
+        &mut self,
+        threads: usize,
+        module: &Module<BE>,
+        keys: &H,
+        sk: Option<&S>,
+        scratch: &mut ScratchArena<'_, BE>,
+        this_cycle_measurement: &mut Measurement,
+    ) where
+        BRA: BlindRotationAlgo,
+        Module<BE>: PhantomBootstrapModule<BRA, BE>,
+        H: Sync + BDDKeyHelper<AlignedBuf, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
+        S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
+    {
+        this_cycle_measurement.time_read_and_prepare_rom = measure_duration(|| {
+            this_cycle_measurement.time_read_rom = measure_duration(|| {
+                self.imm_rom.read_stateless(
+                    threads,
+                    module,
+                    &mut self.imm_val_fhe_uint,
+                    &self.pc_fhe_uint_prepared,
+                    2,
+                    keys,
+                    scratch,
+                );
+
+                self.rdu_rom.read_stateless(
+                    threads,
+                    module,
+                    &mut self.rdu_val_fhe_uint,
+                    &self.pc_fhe_uint_prepared,
+                    2,
+                    keys,
+                    scratch,
+                );
+
+                self.mu_rom.read_stateless(
+                    threads,
+                    module,
+                    &mut self.mu_val_fhe_uint,
+                    &self.pc_fhe_uint_prepared,
+                    2,
+                    keys,
+                    scratch,
+                );
+
+                self.pcu_rom.read_stateless(
+                    threads,
+                    module,
+                    &mut self.pcu_val_fhe_uint,
+                    &self.pc_fhe_uint_prepared,
+                    2,
+                    keys,
+                    scratch,
+                );
+
+                self.rs1_rom.read_stateless(
+                    threads,
+                    module,
+                    &mut self.rs1_addr_fhe_uint,
+                    &self.pc_fhe_uint_prepared,
+                    2,
+                    keys,
+                    scratch,
+                );
+                self.rs2_rom.read_stateless(
+                    threads,
+                    module,
+                    &mut self.rs2_addr_fhe_uint,
+                    &self.pc_fhe_uint_prepared,
+                    2,
+                    keys,
+                    scratch,
+                );
+                self.rd_rom.read_stateless(
+                    threads,
+                    module,
+                    &mut self.rd_addr_fhe_uint,
+                    &self.pc_fhe_uint_prepared,
+                    2,
+                    keys,
+                    scratch,
+                );
+            });
+
+            this_cycle_measurement.time_prepare_rom = measure_duration(|| {
+                let rd_ops_bit_size: usize = match self.instruction_set {
+                    InstructionSet::RV32M => unimplemented!(),
+                    InstructionSet::RV32I => {
+                        (usize::BITS - (RD_UPDATE_RV32I_OP_LIST.len() - 1).leading_zeros()) as usize
+                    }
+                };
+                let ram_ops_bit_size: usize =
+                    (usize::BITS - (RAM_UPDATE_OP_LIST.len() - 1).leading_zeros()) as usize;
+
+                module.prepare_multiple_fheuint(
+                    threads,
+                    &mut vec![
+                        &mut self.rdu_val_fhe_uint_prepared,
+                        &mut self.mu_val_fhe_uint_prepared,
+                        &mut self.pcu_val_fhe_uint_prepared,
+                        &mut self.imm_val_fhe_uint_prepared,
+                        &mut self.rs1_addr_fhe_uint_prepared,
+                        &mut self.rs2_addr_fhe_uint_prepared,
+                        &mut self.rd_addr_fhe_uint_prepared,
+                    ],
+                    vec![
+                        &self.rdu_val_fhe_uint,
+                        &self.mu_val_fhe_uint,
+                        &self.pcu_val_fhe_uint,
+                        &self.imm_val_fhe_uint,
+                        &self.rs1_addr_fhe_uint,
+                        &self.rs2_addr_fhe_uint,
+                        &self.rd_addr_fhe_uint,
+                    ],
+                    vec![
+                        rd_ops_bit_size,
+                        ram_ops_bit_size,
+                        4,
+                        32,
+                        self.reg_bit_size,
+                        self.reg_bit_size,
+                        self.reg_bit_size,
+                    ],
+                    keys,
+                    scratch,
+                );
+            });
+        });
+
+        if let (Some(sk), Some(vm_debug)) = (sk, &mut self.vm_debug) {
+            vm_debug.read_instructions();
+
+            // Unpacks at the VM's `FheUint` width, which the RAM automorphism
+            // keys cover; `FheUintPrepared::decrypt` would unpack at the wider
+            // GGSW width, which the packing keys refuse.
+            let pc_have: u32 = {
+                let mut pc: FheUint<AlignedBuf, u32, i64> =
+                    FheUint::alloc_from_infos(module, &self.pc_fhe_uint);
+                pc.from_fhe_uint_prepared(module, &self.pc_fhe_uint_prepared, keys, scratch);
+                pc.decrypt(module, sk, scratch)
+            };
+            let imm_have: u32 = self.imm_val_fhe_uint.decrypt(module, sk, scratch);
+            let rs1_have: u32 = self.rs1_addr_fhe_uint.decrypt(module, sk, scratch);
+            let rs2_have: u32 = self.rs2_addr_fhe_uint.decrypt(module, sk, scratch);
+            let rd_have: u32 = self.rd_addr_fhe_uint.decrypt(module, sk, scratch);
+            let rdu_have: u32 = self.rdu_val_fhe_uint.decrypt(module, sk, scratch);
+            let mu_have: u32 = self.mu_val_fhe_uint.decrypt(module, sk, scratch);
+            let pcu_have: u32 = self.pcu_val_fhe_uint.decrypt(module, sk, scratch);
+
+            let pc_want: u32 = vm_debug.pc;
+            let imm_want: u32 = vm_debug.imm;
+            let rs1_want: u32 = vm_debug.rs1_addr;
+            let rs2_want: u32 = vm_debug.rs2_addr;
+            let rd_want: u32 = vm_debug.rd_addr;
+            let rdu_want: u32 = vm_debug.rdu;
+            let mu_want: u32 = vm_debug.mu;
+            let pcu_want: u32 = vm_debug.pcu;
+
+            println!("READ ROM");
+            let pc_val_fhe_uint_noise = self
+                .pc_fhe_uint
+                .noise_stats(module, pc_want, sk, scratch)
+                .max()
+                .log2();
+            println!(
+                "   pc_val  : {pc_have:08x} - {pc_want:08x} - {:.2}",
+                pc_val_fhe_uint_noise
+            );
+            this_cycle_measurement.pc_val_fhe_uint_noise = pc_val_fhe_uint_noise;
+
+            let imm_val_fhe_uint_noise = self
+                .imm_val_fhe_uint
+                .noise_stats(module, imm_want, sk, scratch)
+                .max()
+                .log2();
+            println!(
+                "   imm_val : {imm_have:08x} - {imm_want:08x} - {:.2}",
+                imm_val_fhe_uint_noise
+            );
+            this_cycle_measurement.imm_val_fhe_uint_noise = imm_val_fhe_uint_noise;
+
+            let rs1_addr_fhe_uint_noise = self
+                .rs1_addr_fhe_uint
+                .noise_stats(module, rs1_want, sk, scratch)
+                .max()
+                .log2();
+            println!(
+                "   rs1_addr: {rs1_have:08x} - {rs1_want:08x} - {:.2}",
+                rs1_addr_fhe_uint_noise
+            );
+
+            let rs2_addr_fhe_uint_noise = self
+                .rs2_addr_fhe_uint
+                .noise_stats(module, rs2_want, sk, scratch)
+                .max()
+                .log2();
+            println!(
+                "   rs2_addr: {rs2_have:08x} - {rs2_want:08x} - {:.2}",
+                rs2_addr_fhe_uint_noise
+            );
+
+            let rd_addr_fhe_uint_noise = self
+                .rd_addr_fhe_uint
+                .noise_stats(module, rd_want, sk, scratch)
+                .max()
+                .log2();
+            println!(
+                "   rd_addr : {rd_have:08x} - {rd_want:08x} - {:.2}",
+                rd_addr_fhe_uint_noise
+            );
+
+            let rdu_val_fhe_uint_noise = self
+                .rdu_val_fhe_uint
+                .noise_stats(module, rdu_want, sk, scratch)
+                .max()
+                .log2();
+            println!(
+                "   rdu_val : {rdu_have:08x} - {rdu_want:08x} - {:.2}",
+                rdu_val_fhe_uint_noise
+            );
+
+            let mu_val_fhe_uint_noise = self
+                .mu_val_fhe_uint
+                .noise_stats(module, mu_want, sk, scratch)
+                .max()
+                .log2();
+            println!(
+                "   mu_val  : {mu_have:08x} - {mu_want:08x} - {:.2}",
+                mu_val_fhe_uint_noise
+            );
+
+            let pcu_val_fhe_uint_noise = self
+                .pcu_val_fhe_uint
+                .noise_stats(module, pcu_want, sk, scratch)
+                .max()
+                .log2();
+            println!(
+                "   pcu_val : {pcu_have:08x} - {pcu_want:08x} - {:.2}",
+                pcu_val_fhe_uint_noise
+            );
+            assert_eq!(pc_have, pc_want);
+            assert_eq!(imm_have, imm_want);
+            assert_eq!(rs1_have, rs1_want);
+            assert_eq!(rs2_have, rs2_want);
+            assert_eq!(rd_have, rd_want);
+            assert_eq!(rdu_have, rdu_want);
+            assert_eq!(mu_have, mu_want);
+            assert_eq!(pcu_have, pcu_want);
+        }
+    }
+
+    pub(crate) fn read_and_prepare_registers<BRA, H, S>(
+        &mut self,
+        threads: usize,
+        module: &Module<BE>,
+        keys: &H,
+        sk: Option<&S>,
+        scratch: &mut ScratchArena<'_, BE>,
+        this_cycle_measurement: &mut Measurement,
+    ) where
+        BRA: BlindRotationAlgo,
+        Module<BE>: PhantomBootstrapModule<BRA, BE>,
+        H: Sync + BDDKeyHelper<AlignedBuf, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
+        S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
+    {
+        this_cycle_measurement.time_read_and_prepare_registers = measure_duration(|| {
+            this_cycle_measurement.time_read_registers = measure_duration(|| {
+                self.registers.read_stateless(
+                    threads,
+                    module,
+                    &mut self.rs1_val_fhe_uint,
+                    &self.rs1_addr_fhe_uint_prepared,
+                    0,
+                    keys,
+                    scratch,
+                );
+
+                self.registers.read_stateless(
+                    threads,
+                    module,
+                    &mut self.rs2_val_fhe_uint,
+                    &self.rs2_addr_fhe_uint_prepared,
+                    0,
+                    keys,
+                    scratch,
+                );
+            });
+
+            this_cycle_measurement.time_prepare_registers = measure_duration(|| {
+                module.prepare_multiple_fheuint(
+                    threads,
+                    &mut vec![
+                        &mut self.rs1_val_fhe_uint_prepared,
+                        &mut self.rs2_val_fhe_uint_prepared,
+                    ],
+                    vec![&self.rs1_val_fhe_uint, &self.rs2_val_fhe_uint],
+                    vec![32, 32],
+                    keys,
+                    scratch,
+                );
+            });
+        });
+
+        if let (Some(sk), Some(vm_debug)) = (sk, &mut self.vm_debug) {
+            vm_debug.read_registers();
+            let rs1_have: u32 = self.rs1_val_fhe_uint.decrypt(module, sk, scratch);
+            let rs2_have: u32 = self.rs2_val_fhe_uint.decrypt(module, sk, scratch);
+            let rs1_want: u32 = vm_debug.rs1_val;
+            let rs2_want: u32 = vm_debug.rs2_val;
+            println!("READ RD");
+            println!(
+                "   rs1_val : {rs1_have:08x} - {rs1_want:08x} - {:.2}",
+                self.rs1_val_fhe_uint
+                    .noise_stats(module, rs1_want, sk, scratch)
+                    .max()
+                    .log2()
+            );
+            assert_eq!(rs1_have, rs1_want);
+            println!(
+                "   rs2_val : {rs2_have:08x} - {rs2_want:08x} - {:.2}",
+                self.rs2_val_fhe_uint
+                    .noise_stats(module, rs2_want, sk, scratch)
+                    .max()
+                    .log2()
+            );
+            assert_eq!(rs2_have, rs2_want);
+        }
+    }
+
+    pub(crate) fn read_ram<BRA, H, S>(
+        &mut self,
+        threads: usize,
+        module: &Module<BE>,
+        keys: &H,
+        sk: Option<&S>,
+        scratch: &mut ScratchArena<'_, BE>,
+        this_cycle_measurement: &mut Measurement,
+    ) where
+        BRA: BlindRotationAlgo,
+        Module<BE>: PhantomBootstrapModule<BRA, BE>,
+        H: Sync + BDDKeyHelper<AlignedBuf, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
+        S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
+    {
+        this_cycle_measurement.time_read_ram = measure_duration(|| {
+            this_cycle_measurement.time_derive_ram_addr = measure_duration(|| {
+                // Derives ram address = [rs2 + imm + 2^18]
+                ram_offset(
+                    threads,
+                    module,
+                    &mut self.ram_addr_fhe_uint,
+                    &self.imm_val_fhe_uint_prepared,
+                    &self.rs1_val_fhe_uint_prepared,
+                    keys,
+                    scratch,
+                );
+            });
+
+            this_cycle_measurement.time_prepare_ram_addr = measure_duration(|| {
+                module.prepare_multiple_fheuint(
+                    threads,
+                    &mut vec![&mut self.ram_addr_fhe_uint_prepared],
+                    vec![&self.ram_addr_fhe_uint],
+                    vec![self.ram_bit_size + 2], // ram_bit_size is 4bytes alined
+                    keys,
+                    scratch,
+                );
+            });
+
+            this_cycle_measurement.time_prepare_ram_read_statefull = measure_duration(|| {
+                // Read ram_val_fhe_uint from Ram[rs2 + imm]
+                self.ram.read_statefull(
+                    threads,
+                    module,
+                    &mut self.ram_val_fhe_uint,
+                    &self.ram_addr_fhe_uint_prepared,
+                    2,
+                    keys,
+                    scratch,
+                );
+            });
+        });
+
+        if let (Some(sk), Some(vm_debug)) = (sk, &mut self.vm_debug) {
+            vm_debug.read_ram();
+            let ram_addr_have: u32 = self.ram_addr_fhe_uint.decrypt(module, sk, scratch);
+            let ram_val_have: u32 = self.ram_val_fhe_uint.decrypt(module, sk, scratch);
+            let ram_addr_want: u32 = vm_debug.ram_addr;
+            let ram_val_want: u32 = vm_debug.ram_val;
+            println!("READ RAM");
+            let ram_addr_read_noise = self
+                .ram_addr_fhe_uint
+                .noise_stats(module, ram_addr_want, sk, scratch)
+                .max()
+                .log2();
+            println!(
+                "   ram_addr: {ram_addr_have:08x} - {ram_addr_want:08x} - {:.2}",
+                ram_addr_read_noise
+            );
+            this_cycle_measurement.ram_addr_read_noise = ram_addr_read_noise;
+            assert_eq!(
+                ram_addr_have, ram_addr_want,
+                "ram addr noise {ram_addr_read_noise:.2}"
+            );
+            let ram_val_read_noise = self
+                .ram_val_fhe_uint
+                .noise_stats(module, ram_val_want, sk, scratch)
+                .max()
+                .log2();
+            println!(
+                "   ram_val : {ram_val_have:08x} - {ram_val_want:08x} - {:.2}",
+                ram_val_read_noise
+            );
+            this_cycle_measurement.ram_val_read_noise = ram_val_read_noise;
+            assert_eq!(ram_val_have, ram_val_want);
+        }
+    }
+
+    pub(crate) fn update_registers<BRA, H, S>(
+        &mut self,
+        threads: usize,
+        module: &Module<BE>,
+        ops: &[RD_UPDATE],
+        keys: &H,
+        sk: Option<&S>,
+        scratch: &mut ScratchArena<'_, BE>,
+        this_cycle_measurement: &mut Measurement,
+    ) where
+        BRA: BlindRotationAlgo,
+        Module<BE>: PhantomBootstrapModule<BRA, BE>,
+        H: Sync + BDDKeyHelper<AlignedBuf, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
+        S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
+    {
+        this_cycle_measurement.time_update_registers = measure_duration(|| {
+            // Moves the loaded byte or halfword to byte 0. `ram_val_fhe_uint`
+            // keeps the unaligned word, which the store path splices into.
+            this_cycle_measurement.time_align_ram_value = measure_duration(|| {
+                align_loaded_word(
+                    module,
+                    &mut self.ram_val_aligned_fhe_uint,
+                    &self.ram_val_fhe_uint,
+                    &self.ram_addr_fhe_uint_prepared,
+                    scratch,
+                );
+            });
+
+            let rs1: &FheUintPrepared<AlignedBuf, u32, BE> = &self.rs1_val_fhe_uint_prepared;
+            let rs2: &FheUintPrepared<AlignedBuf, u32, BE> = &self.rs2_val_fhe_uint_prepared;
+            let imm: &FheUintPrepared<AlignedBuf, u32, BE> = &self.imm_val_fhe_uint_prepared;
+            let pc: &FheUintPrepared<AlignedBuf, u32, BE> = &self.pc_fhe_uint_prepared;
+            let ram_val: &FheUint<AlignedBuf, u32, i64> = &self.ram_val_aligned_fhe_uint;
+
+            let mut rd_map: HashMap<u32, FheUint<AlignedBuf, u32, i64>> = HashMap::new();
+
+            this_cycle_measurement.time_evaluate_rd_ops = measure_duration(|| {
+                // Evaluates the arithmetic operations, one op per worker, and
+                // stores them in a map with their respective op ID.
+                let mut results: Vec<FheUint<AlignedBuf, u32, i64>> = ops
+                    .iter()
+                    .map(|_| FheUint::alloc_from_infos(module, &self.imm_val_fhe_uint))
+                    .collect();
+                eval_ops_parallel(
+                    threads,
+                    module,
+                    ops,
+                    &mut results,
+                    rs1,
+                    rs2,
+                    imm,
+                    pc,
+                    ram_val,
+                    keys,
+                    scratch,
+                );
+                for (op, tmp) in ops.iter().zip(results) {
+                    rd_map.insert(op.id(), tmp);
+                }
+            });
+
+            this_cycle_measurement.time_blind_select_rd = measure_duration(|| {
+                let mut ops_ref: HashMap<usize, &mut FheUint<AlignedBuf, u32, i64>> =
+                    HashMap::new();
+                for (key, object) in rd_map.iter_mut() {
+                    ops_ref.insert(*key as usize, object);
+                }
+
+                let ops_bit_size: usize = (usize::BITS - (ops.len() - 1).leading_zeros()) as usize;
+
+                module.glwe_blind_selection(
+                    0,
+                    ops_bit_size,
+                    &mut self.rd_val_fhe_uint,
+                    ops_ref,
+                    &self.rdu_val_fhe_uint_prepared,
+                    scratch,
+                );
+            });
+
+            this_cycle_measurement.time_refresh_rd = measure_duration(|| {
+                module.prepare_multiple_fheuint(
+                    threads,
+                    &mut vec![&mut self.rd_val_fhe_uint_prepared],
+                    vec![&self.rd_val_fhe_uint],
+                    vec![32],
+                    keys,
+                    scratch,
+                );
+                self.rd_val_fhe_uint.identity_multi_thread(
+                    module,
+                    threads,
+                    &self.rd_val_fhe_uint_prepared,
+                    keys,
+                    scratch,
+                );
+            });
+
+            this_cycle_measurement.time_write_rd = measure_duration(|| {
+                self.registers.write(
+                    threads,
+                    module,
+                    &self.rd_val_fhe_uint,
+                    &self.rd_addr_fhe_uint_prepared,
+                    0,
+                    keys,
+                    scratch,
+                );
+
+                self.registers.zero(threads, module, 0, keys, scratch);
+            });
+        });
+
+        if let (Some(sk), Some(vm_debug)) = (sk, &mut self.vm_debug) {
+            vm_debug.update_registers(ops);
+
+            let rd_have: u32 = self.rd_val_fhe_uint.decrypt(module, sk, scratch);
+            let rd_want: u32 = vm_debug.rd_val;
+            println!("WRITE RD");
+            let rd_val_fhe_uint_noise = self
+                .rd_val_fhe_uint
+                .noise_stats(module, rd_want, sk, scratch)
+                .max()
+                .log2();
+            println!(
+                "   rd_val  : {rd_have:08x} - {rd_want:08x} - {:.2}",
+                rd_val_fhe_uint_noise
+            );
+            assert_eq!(rd_have, rd_want);
+            this_cycle_measurement.rd_val_fhe_uint_noise = rd_val_fhe_uint_noise;
+
+            let mut registers_have: Vec<u32> = vec![0u32; 32];
+            self.registers
+                .decrypt(module, &mut registers_have, sk, scratch);
+            let registers_want: &[u32; 32] = &vm_debug.registers;
+            println!("reg: {:?}", registers_have);
+            let reg_noise_vec: Vec<f64> =
+                self.registers
+                    .noise(module, registers_want.as_slice(), sk, scratch);
+            if !reg_noise_vec.is_empty() {
+                let min: f64 = reg_noise_vec.iter().cloned().fold(f64::INFINITY, f64::min);
+                let max: f64 = reg_noise_vec
+                    .iter()
+                    .cloned()
+                    .fold(f64::NEG_INFINITY, f64::max);
+                println!("reg_noise: [min: {:.2}, max: {:.2}]", min, max);
+            } else {
+                println!("reg_noise: []");
+            }
+
+            assert_eq!(registers_have, registers_want);
+        }
+    }
+
+    pub(crate) fn update_ram<BRA, H, S>(
+        &mut self,
+        threads: usize,
+        module: &Module<BE>,
+        keys: &H,
+        sk: Option<&S>,
+        scratch: &mut ScratchArena<'_, BE>,
+        this_cycle_measurement: &mut Measurement,
+    ) where
+        BRA: BlindRotationAlgo,
+        Module<BE>: PhantomBootstrapModule<BRA, BE>,
+        H: Sync + BDDKeyHelper<AlignedBuf, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
+        S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
+    {
+        this_cycle_measurement.time_update_ram = measure_duration(|| {
+            let mut res_tmp: HashMap<u32, FheUint<AlignedBuf, u32, i64>> = HashMap::new();
+
+            this_cycle_measurement.time_ram_update_op_eval = measure_duration(|| {
+                // Constructs diffferent possible values that are stored back
+                for op in RAM_UPDATE_OP_LIST {
+                    let mut tmp: FheUint<AlignedBuf, u32, i64> =
+                        FheUint::alloc_from_infos(module, &self.imm_val_fhe_uint);
+                    op.eval_enc(
+                        threads,
+                        module,
+                        &mut tmp,
+                        &self.rs2_val_fhe_uint,
+                        &self.ram_val_fhe_uint,
+                        &self.ram_addr_fhe_uint_prepared, // offset is the 2 LSB of [rs2 + imm]
+                        keys,
+                        scratch,
+                    );
+                    res_tmp.insert(op.id(), tmp);
+                }
+            });
+
+            this_cycle_measurement.time_blind_select_ram_value = measure_duration(|| {
+                // Blind selection of the value to store
+                let mut res_tmp_ref: HashMap<usize, &mut FheUint<AlignedBuf, u32, i64>> =
+                    HashMap::new();
+                for (key, object) in res_tmp.iter_mut() {
+                    res_tmp_ref.insert(*key as usize, object);
+                }
+                let ops_bit_size: usize =
+                    (usize::BITS - (RAM_UPDATE_OP_LIST.len() - 1).leading_zeros()) as usize;
+                module.glwe_blind_selection(
+                    0,
+                    ops_bit_size,
+                    &mut self.ram_val_fhe_uint,
+                    res_tmp_ref,
+                    &self.mu_val_fhe_uint_prepared,
+                    scratch,
+                );
+            });
+
+            this_cycle_measurement.time_refresh_ram_value = measure_duration(|| {
+                module.prepare_multiple_fheuint(
+                    threads,
+                    &mut vec![&mut self.ram_val_fhe_uint_prepared],
+                    vec![&self.ram_val_fhe_uint],
+                    vec![32],
+                    keys,
+                    scratch,
+                );
+                self.ram_val_fhe_uint.identity_multi_thread(
+                    module,
+                    threads,
+                    &self.ram_val_fhe_uint_prepared,
+                    keys,
+                    scratch,
+                );
+            });
+
+            this_cycle_measurement.time_write_ram = measure_duration(|| {
+                self.ram.read_statefull_rev(
+                    threads,
+                    module,
+                    &self.ram_val_fhe_uint,
+                    &self.ram_addr_fhe_uint_prepared,
+                    2,
+                    keys,
+                    scratch,
+                );
+            });
+        });
+
+        if let (Some(sk), Some(vm_debug)) = (sk, &mut self.vm_debug) {
+            vm_debug.update_ram();
+            let ram_have: u32 = self.ram_val_fhe_uint.decrypt(module, sk, scratch);
+            let ram_want: u32 = vm_debug.ram_val;
+            println!("WRITE RAM");
+            println!(
+                "   ram_val : {ram_have:08x} - {ram_want:08x} - {:.2}",
+                self.ram_val_fhe_uint
+                    .noise_stats(module, ram_want, sk, scratch)
+                    .max()
+                    .log2()
+            );
+            assert_eq!(ram_have, ram_want);
+            let mut ram_have: Vec<u32> = vec![0u32; self.ram_size];
+            self.ram.decrypt(module, &mut ram_have, sk, scratch);
+            let ram_want: &Vec<u32> = &vm_debug.ram;
+            let ram_noise_vec = self.ram.noise(module, ram_want.as_slice(), sk, scratch);
+            if !ram_noise_vec.is_empty() {
+                let min = ram_noise_vec.iter().cloned().fold(f64::INFINITY, f64::min);
+                let max = ram_noise_vec
+                    .iter()
+                    .cloned()
+                    .fold(f64::NEG_INFINITY, f64::max);
+                println!("ram_noise: [{:.2}, {:.2}]", min, max);
+            } else {
+                println!("ram_noise: []");
+            }
+            assert_eq!(&ram_have, ram_want);
+        }
+    }
+
+    pub(crate) fn update_pc<BRA, H, S>(
+        &mut self,
+        threads: usize,
+        module: &Module<BE>,
+        keys: &H,
+        sk: Option<&S>,
+        scratch: &mut ScratchArena<'_, BE>,
+        this_cycle_measurement: &mut Measurement,
+    ) where
+        BRA: BlindRotationAlgo,
+        Module<BE>: PhantomBootstrapModule<BRA, BE>,
+        H: Sync + BDDKeyHelper<AlignedBuf, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
+        S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
+    {
+        this_cycle_measurement.time_update_pc = measure_duration(|| {
+            update_pc(
+                threads,
+                module,
+                &mut self.pc_fhe_uint,
+                &self.rs1_val_fhe_uint_prepared,
+                &self.rs2_val_fhe_uint_prepared,
+                &self.pc_fhe_uint_prepared,
+                &self.imm_val_fhe_uint_prepared,
+                &self.pcu_val_fhe_uint_prepared,
+                keys,
+                scratch,
+            );
+        });
+
+        if let (Some(sk), Some(vm_debug)) = (sk, &mut self.vm_debug) {
+            vm_debug.update_pc();
+            let pc_have: u32 = self.pc_fhe_uint.decrypt(module, sk, scratch);
+            let pc_want: u32 = vm_debug.pc;
+            println!("UPDATE PC");
+            println!(
+                "   pc_val  : {pc_have:08x} - {pc_want:08x} - {:.2}",
+                self.pc_fhe_uint
+                    .noise_stats(module, pc_want, sk, scratch)
+                    .max()
+                    .log2()
+            );
+            assert_eq!(pc_have, pc_want);
+        }
+    }
+
+    /// Prints the timing breakdown of `cycle` when verbose timings are enabled.
+    pub fn print_timings(&self, cycle: usize) {
+        if self.verbose_timings {
+            print_breakdown("Cycle Time", &self.measurements.cycle_measurements[cycle]);
+        }
+    }
+
+    /// Prints the timing breakdown averaged over all executed cycles, when
+    /// verbose timings are enabled and at least one cycle has run.
+    pub fn print_average_timings(&self) {
+        let cycles: usize = self.measurements.cycle_measurements.len();
+        if self.verbose_timings && cycles > 0 {
+            print_breakdown(
+                &format!("Average Cycle Time ({cycles} cycles)"),
+                &self.measurements.average(),
+            );
+        }
+    }
+}
+
+fn print_breakdown(title: &str, m: &Measurement) {
+    println!(
+        "
+{title}: {:?}
+  1. Prepare pc: {:?}
+  2. Read and prepare rom: {:?}
+     - Read rom: {:?}
+     - Prepare rom: {:?}
+  3. Read and prepare registers: {:?}
+     - Read registers: {:?}
+     - Prepare registers: {:?}
+  4. Read ram: {:?}
+     - Derive addr: {:?}
+     - Prepare addr: {:?}
+     - Read ram: {:?}
+  5. Update registers: {:?}
+     - Align ram value: {:?}
+     - Evaluate rd ops: {:?}
+     - Blind select rd: {:?}
+     - Refresh rd: {:?}
+     - Write rd: {:?}
+  6. Update ram: {:?}
+     - Evaluate store ops: {:?}
+     - Blind select value: {:?}
+     - Refresh value: {:?}
+     - Write ram: {:?}
+  7. Update pc: {:?}
+",
+        m.total_cycle_time,
+        m.time_prepare_pc,
+        m.time_read_and_prepare_rom,
+        m.time_read_rom,
+        m.time_prepare_rom,
+        m.time_read_and_prepare_registers,
+        m.time_read_registers,
+        m.time_prepare_registers,
+        m.time_read_ram,
+        m.time_derive_ram_addr,
+        m.time_prepare_ram_addr,
+        m.time_prepare_ram_read_statefull,
+        m.time_update_registers,
+        m.time_align_ram_value,
+        m.time_evaluate_rd_ops,
+        m.time_blind_select_rd,
+        m.time_refresh_rd,
+        m.time_write_rd,
+        m.time_update_ram,
+        m.time_ram_update_op_eval,
+        m.time_blind_select_ram_value,
+        m.time_refresh_ram_value,
+        m.time_write_ram,
+        m.time_update_pc,
+    );
+}

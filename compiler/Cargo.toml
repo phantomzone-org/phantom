@@ -1,0 +1,24 @@
+[package]
+name = "compiler"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+elf = "0.8.0"
+poulpy-hal = {workspace = true}
+poulpy-core = {workspace = true}
+poulpy-cpu-avx = {workspace = true}
+poulpy-cpu-portable = {workspace = true}
+poulpy-bin-fhe = {workspace = true}
+fhevm = { path = "../fhevm"}
+itertools = "0.14.0"
+tqdm = "0.8.0"
+num_cpus = "1.0"
+rayon = "1.11.0"
+
+# The AVX-512 backends, only in builds with RUSTFLAGS="-C target-feature=+avx512f".
+[target.'cfg(all(target_arch = "x86_64", target_feature = "avx512f"))'.dependencies]
+poulpy-cpu-avx512 = {workspace = true}
+
+[features]
+verbose=[]
