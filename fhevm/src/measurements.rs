@@ -148,6 +148,16 @@ impl Measurements {
     }
 
     #[allow(dead_code)]
+    pub fn average_time_align_ram_value(&self) -> Duration {
+        let total_cycle_time = self
+            .cycle_measurements
+            .iter()
+            .map(|measurement| measurement.time_align_ram_value)
+            .sum::<Duration>();
+        total_cycle_time / self.cycle_measurements.len() as u32
+    }
+
+    #[allow(dead_code)]
     pub fn average_time_evaluate_rd_ops(&self) -> Duration {
         let total_cycle_time = self
             .cycle_measurements
@@ -313,6 +323,7 @@ pub struct Measurement {
 
     // 4) Update REGISTERS (dep 4)
     pub time_update_registers: Duration,
+    pub time_align_ram_value: Duration,
     pub time_evaluate_rd_ops: Duration,
     pub time_blind_select_rd: Duration,
     pub time_refresh_rd: Duration,
@@ -363,6 +374,7 @@ impl Measurement {
 
             // 4) Update REGISTERS (dep 4)
             time_update_registers: Duration::from_secs(0),
+            time_align_ram_value: Duration::from_secs(0),
             time_evaluate_rd_ops: Duration::from_secs(0),
             time_blind_select_rd: Duration::from_secs(0),
             time_refresh_rd: Duration::from_secs(0),

@@ -11,7 +11,7 @@ use crate::{
     prepare::PrepareMultiple,
     ram_offset::ram_offset,
     ram_update::Store,
-    rd_update::eval_ops_parallel,
+    rd_update::{align_loaded_word, eval_ops_parallel},
     update_pc, Measurement, Measurements, RAM_UPDATE_OP_LIST, RD_UPDATE, RD_UPDATE_RV32I_OP_LIST,
 };
 
@@ -68,6 +68,9 @@ pub struct Interpreter<BE: PhantomBackend> {
     pub(crate) ram: Memory,
     pub(crate) ram_addr_fhe_uint: FheUint<AlignedBuf, u32, i64>,
     pub(crate) ram_val_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    /// The loaded word rotated so that byte `ram_addr & 3` is at byte 0, as
+    /// the byte and halfword loads read it.
+    pub(crate) ram_val_aligned_fhe_uint: FheUint<AlignedBuf, u32, i64>,
     pub(crate) ram_addr_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
     pub(crate) ram_val_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
 
@@ -184,6 +187,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
             ),
             rd_val_fhe_uint: FheUint::alloc_from_infos(module, fhe_uint_infos),
             ram_val_fhe_uint: FheUint::alloc_from_infos(module, fhe_uint_infos),
+            ram_val_aligned_fhe_uint: FheUint::alloc_from_infos(module, fhe_uint_infos),
             pcu_val_fhe_uint_prepared: FheUintPrepared::alloc_from_infos(
                 module,
                 fhe_uint_prepared_infos,
@@ -997,11 +1001,23 @@ impl<BE: PhantomBackend> Interpreter<BE> {
         S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
     {
         this_cycle_measurement.time_update_registers = measure_duration(|| {
+            // Moves the loaded byte or halfword to byte 0. `ram_val_fhe_uint`
+            // keeps the unaligned word, which the store path splices into.
+            this_cycle_measurement.time_align_ram_value = measure_duration(|| {
+                align_loaded_word(
+                    module,
+                    &mut self.ram_val_aligned_fhe_uint,
+                    &self.ram_val_fhe_uint,
+                    &self.ram_addr_fhe_uint_prepared,
+                    scratch,
+                );
+            });
+
             let rs1: &FheUintPrepared<AlignedBuf, u32, BE> = &self.rs1_val_fhe_uint_prepared;
             let rs2: &FheUintPrepared<AlignedBuf, u32, BE> = &self.rs2_val_fhe_uint_prepared;
             let imm: &FheUintPrepared<AlignedBuf, u32, BE> = &self.imm_val_fhe_uint_prepared;
             let pc: &FheUintPrepared<AlignedBuf, u32, BE> = &self.pc_fhe_uint_prepared;
-            let ram_val: &FheUint<AlignedBuf, u32, i64> = &self.ram_val_fhe_uint;
+            let ram_val: &FheUint<AlignedBuf, u32, i64> = &self.ram_val_aligned_fhe_uint;
 
             let mut rd_map: HashMap<u32, FheUint<AlignedBuf, u32, i64>> = HashMap::new();
 
@@ -1304,6 +1320,7 @@ Cycle Time: {:?}
      - Prepare addr: {:?}
      - Read ram: {:?}
   5. Update registers: {:?}
+     - Align ram value: {:?}
      - Evaluate rd ops: {:?}
      - Blind select rd: {:?}
      - Refresh rd: {:?}
@@ -1328,6 +1345,7 @@ Cycle Time: {:?}
                 this_cycle.time_prepare_ram_addr,
                 this_cycle.time_prepare_ram_read_statefull,
                 this_cycle.time_update_registers,
+                this_cycle.time_align_ram_value,
                 this_cycle.time_evaluate_rd_ops,
                 this_cycle.time_blind_select_rd,
                 this_cycle.time_refresh_rd,

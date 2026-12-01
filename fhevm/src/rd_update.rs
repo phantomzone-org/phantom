@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use poulpy_bin_fhe::{
     bdd_arithmetic::{
         FheUint, FheUintAdd, FheUintAnd, FheUintOr, FheUintPrepared, FheUintSll, FheUintSlt,
@@ -230,7 +232,7 @@ impl<BE: PhantomBackend> Evaluate<u32, BE> for RD_UPDATE {
                 res.zero_byte(module, 1, keys, scratch);
                 res.zero_byte(module, 2, keys, scratch);
                 res.zero_byte(module, 3, keys, scratch);
-                //res.sext(module, 0, keys, scratch);
+                res.sext(module, 0, keys, scratch);
             }
             Self::LBU => {
                 module.glwe_copy(res, ram, scratch);
@@ -302,4 +304,65 @@ pub(crate) fn eval_ops_parallel<H, BE: PhantomBackend>(
             &mut scratch.borrow(),
         );
     });
+}
+
+/// Number of bytes in a RAM word.
+const WORD_BYTES: usize = 4;
+
+/// Number of address bits selecting a byte within a RAM word.
+const WORD_OFFSET_BITS: usize = 2;
+
+/// Scratch bytes of [`align_loaded_word`] into `res_infos`, with the address
+/// bits laid out as `addr_infos`: its blind selection.
+pub(crate) fn align_loaded_word_tmp_bytes<R, A, BE: PhantomBackend>(
+    module: &Module<BE>,
+    res_infos: &R,
+    addr_infos: &A,
+) -> usize
+where
+    R: GLWEInfos,
+    A: GGSWInfos,
+    Module<BE>: PhantomModule<BE>,
+{
+    let candidates = vec![res_infos.glwe_layout(); WORD_BYTES];
+    module.glwe_blind_selection_tmp_bytes(res_infos, &candidates, addr_infos)
+}
+
+/// Writes to `res` the loaded RAM word `word` rotated so that its byte
+/// `addr & 3` is at byte 0.
+///
+/// The RAM read returns the whole aligned word at `addr >> 2`, and the byte and
+/// halfword loads keep its byte or halfword 0. The rotation is selected by the
+/// two least significant bits of the encrypted address, as the store path
+/// selects the byte to splice. Rotating by `k` bytes moves byte `j >= k` to byte
+/// `j - k`; the bytes below `k` wrap into byte slots `>= 4 - k`, which every
+/// supported load (any byte, a halfword at offset 0, 1 or 2, a word at offset 0)
+/// zeroes or overwrites.
+pub(crate) fn align_loaded_word<BE: PhantomBackend>(
+    module: &Module<BE>,
+    res: &mut FheUint<AlignedBuf, u32, i64>,
+    word: &FheUint<AlignedBuf, u32, i64>,
+    addr: &FheUintPrepared<AlignedBuf, u32, BE>,
+    scratch: &mut ScratchArena<'_, BE>,
+) where
+    Module<BE>: PhantomModule<BE>,
+{
+    assert!(
+        scratch.available() >= align_loaded_word_tmp_bytes(module, &*res, addr),
+        "align_loaded_word: insufficient scratch"
+    );
+    let log_gap: usize = module.log_n() - <u32 as UnsignedInteger>::LOG_BITS as usize;
+    let mut candidates: Vec<FheUint<AlignedBuf, u32, i64>> = (0..WORD_BYTES)
+        .map(|byte| {
+            let mut candidate: FheUint<AlignedBuf, u32, i64> =
+                FheUint::alloc_from_infos(module, word);
+            // Byte `byte` starts at slot `bit_index(8 * byte) = byte`, as in `FheUint::get_byte`.
+            let rot: i64 = (<u32 as UnsignedInteger>::bit_index(byte << 3) << log_gap) as i64;
+            module.glwe_rotate(-rot, &mut candidate, word);
+            candidate
+        })
+        .collect();
+    let candidates_ref: HashMap<usize, &mut FheUint<AlignedBuf, u32, i64>> =
+        candidates.iter_mut().enumerate().collect();
+    module.glwe_blind_selection(0, WORD_OFFSET_BITS, res, candidates_ref, addr, scratch);
 }

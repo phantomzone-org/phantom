@@ -1,5 +1,5 @@
 use poulpy_bin_fhe::{
-    bdd_arithmetic::FheUint,
+    bdd_arithmetic::{FheUint, FheUintPrepared},
     blind_rotation::{BlindRotationAlgo, CGGI},
 };
 use poulpy_cpu_portable::FFT64Portable;
@@ -11,9 +11,9 @@ use rand_core::Rng;
 
 use crate::{
     backend::{prelude::*, PhantomBackend, PhantomBootstrapModule},
-    rd_update::Evaluate,
+    rd_update::{align_loaded_word, Evaluate},
     tests::TestContext,
-    Instruction, InstructionsParser, Interpreter, RD_UPDATE_RV32I_OP_LIST,
+    Instruction, InstructionsParser, Interpreter, RD_UPDATE, RD_UPDATE_RV32I_OP_LIST,
 };
 
 #[test]
@@ -200,6 +200,103 @@ where
             -> have: {} != want: {}",
             op, have, want
         );
+    }
+}
+
+#[test]
+fn test_subword_loads_fft64_ref() {
+    test_subword_loads::<CGGI, FFT64Portable>()
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+#[test]
+fn test_subword_loads_fft64_avx512() {
+    test_subword_loads::<CGGI, poulpy_cpu_avx512::FFT64Avx512>()
+}
+
+/// Byte and halfword loads at every offset of a word: the loaded word is
+/// aligned on the encrypted address, each load op is evaluated on it, and the
+/// result is compared with the RISC-V semantics computed from the word's bytes.
+/// `eval_plain` on the word rotated as the debug VM rotates it is checked
+/// against the same values.
+fn test_subword_loads<BRA: BlindRotationAlgo, BE: PhantomBackend>()
+where
+    Module<BE>: ModuleNew<BE> + PhantomBootstrapModule<BRA, BE>,
+    ScratchOwned<BE>: ScratchOwnedAlloc<BE> + ScratchOwnedBorrow<BE>,
+{
+    let mut ctx: TestContext<BRA, BE> = TestContext::new();
+    let mut scratch: ScratchOwned<BE> = ScratchOwned::alloc(1 << 24);
+
+    // Operands that the loads do not read.
+    let unused: FheUintPrepared<AlignedBuf, u32, BE> =
+        ctx.encrypt_fhe_uint_prepared(0, &mut scratch.borrow());
+
+    let mut aligned: FheUint<AlignedBuf, u32, i64> =
+        FheUint::alloc_from_infos(ctx.params.module(), &ctx.params.fhe_uint_infos());
+    let mut res: FheUint<AlignedBuf, u32, i64> =
+        FheUint::alloc_from_infos(ctx.params.module(), &ctx.params.fhe_uint_infos());
+
+    // Together, both signs of every byte and of every halfword offset.
+    for word_value in [0x84F3_62C1u32, 0x7B0C_9D3E] {
+        let word: FheUint<AlignedBuf, u32, i64> =
+            ctx.encrypt_fhe_uint(word_value, &mut scratch.borrow());
+        let bytes: [u8; 4] = word_value.to_le_bytes();
+
+        for offset in 0..4usize {
+            let addr: FheUintPrepared<AlignedBuf, u32, BE> =
+                ctx.encrypt_fhe_uint_prepared(0x40000 + offset as u32, &mut scratch.borrow());
+            align_loaded_word(
+                ctx.params.module(),
+                &mut aligned,
+                &word,
+                &addr,
+                &mut scratch.borrow(),
+            );
+
+            let mut cases: Vec<(RD_UPDATE, u32)> = vec![
+                (RD_UPDATE::LBU, bytes[offset] as u32),
+                (RD_UPDATE::LB, bytes[offset] as i8 as i32 as u32),
+            ];
+            if offset <= 2 {
+                let half: u16 = u16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
+                cases.push((RD_UPDATE::LHU, half as u32));
+                cases.push((RD_UPDATE::LH, half as i16 as i32 as u32));
+            }
+            if offset == 0 {
+                cases.push((RD_UPDATE::LW, word_value));
+            }
+
+            for (op, want) in cases {
+                op.eval_enc(
+                    1,
+                    ctx.params.module(),
+                    &mut res,
+                    &unused,
+                    &unused,
+                    &unused,
+                    &unused,
+                    &aligned,
+                    &ctx.keys_prepared,
+                    &mut scratch.borrow(),
+                );
+                let have: u32 = res.decrypt(
+                    ctx.params.module(),
+                    &ctx.sk_glwe_prepared,
+                    &mut scratch.borrow(),
+                );
+                assert_eq!(
+                    have, want,
+                    "{op:?} of {word_value:#010x} at offset {offset}: have {have:#010x}, want {want:#010x}"
+                );
+
+                let plain: u32 =
+                    op.eval_plain(0, 0, 0, 0, word_value.rotate_right(8 * offset as u32));
+                assert_eq!(
+                    plain, want,
+                    "eval_plain {op:?} of {word_value:#010x} at offset {offset}: have {plain:#010x}, want {want:#010x}"
+                );
+            }
+        }
     }
 }
 

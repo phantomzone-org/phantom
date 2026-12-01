@@ -107,7 +107,10 @@ impl InterpreterDebug {
         let imm: u32 = self.imm;
         let rs1: u32 = self.rs1_val;
         let rs2: u32 = self.rs2_val;
-        let ram: u32 = self.ram_val;
+        // The loads read the word rotated so that byte `addr & 3` is at byte 0.
+        // `ram_addr` and the byte address share their two LSBs (2^18 is a
+        // multiple of 4).
+        let ram: u32 = self.ram_val.rotate_right(8 * (self.ram_addr & 3));
         let pc: u32 = self.pc;
 
         for op in ops {
