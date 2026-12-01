@@ -1,11 +1,11 @@
 //! Backend and module bounds shared by the whole VM.
 //!
-//! `poulpy` 0.8 keys every operation on the backend `BE` and on the
+//! `poulpy` keys every operation on the backend `BE` and on the
 //! `Module<BE>` that implements it. Rather than repeating the full list of
 //! operation traits on every function, the VM names the set once here:
 //!
 //! - [`PhantomBackend`]: a host-resident backend storing `i64` coefficients in
-//!   `Vec<u8>` buffers (every CPU backend of `poulpy`).
+//!   [`AlignedBuf`] buffers (every CPU backend of `poulpy`).
 //! - [`PhantomModule`]: every backend-independent operation the VM uses.
 //! - [`PhantomBootstrapModule`]: the operations that additionally depend on the
 //!   blind-rotation algorithm `BRA` (circuit bootstrapping, BDD key material).
@@ -13,38 +13,35 @@
 //! It also provides [`for_each_with_scratch`], the parallel loop used by the
 //! VM's own multi-threaded paths.
 
-use poulpy_bin_fhe::bdd_arithmetic::{BitSize, GetBitCircuitInfo, GetGGSWBit, Node};
 use poulpy_bin_fhe::{
-    bdd_arithmetic::{
-        BDDKeyEncryptSk, BDDKeyPreparedFactory, Cmux, Cswap, ExecuteBDDCircuit,
-        ExecuteBDDCircuit1WTo1W, ExecuteBDDCircuit2WTo1W, FheUintPrepare, FheUintPreparedEncryptSk,
-        FheUintPreparedFactory, GGSWBlindRotation, GLWEBlindRetrieval, GLWEBlindRotation,
-        GLWEBlindSelection,
-    },
+    bdd_arithmetic::{BitSize, FheUintPreparedFactory, GetBitCircuitInfo, GetGGSWBit, Node},
     blind_rotation::BlindRotationAlgo,
-    circuit_bootstrapping::CircuitBootstrappingExecute,
+    BDDCircuitExecute, BDDCircuitExecute1WTo1W, BDDCircuitExecute2WTo1W, BDDKeyEncryptSk,
+    BDDKeyPreparedFactory, BlindRotationKeyPreparedFactory, CircuitBootstrappingExecute,
+    CircuitBootstrappingKeyPreparedFactory, FheUintPrepare, FheUintPreparedEncryptSk,
+    GGSWBlindRotation, GLWEBlindRetrieval, GLWEBlindRotation, GLWEBlindSelection, GLWECmux,
+    GLWECswap,
 };
 use poulpy_core::{
-    layouts::{
-        GGLWEToGGSWKeyPreparedFactory, GGSWPreparedFactory, GLWEAutomorphismKeyPreparedFactory,
-        GLWEInfos, GLWESecretPreparedFactory, GLWESecretSampling, GLWEToBackendMut,
-        LWESecretSampling, ModuleCoreAlloc,
-    },
-    GGLWEToGGSWKeyEncryptSk, GGSWEncryptSk, GLWEAdd, GLWEAutomorphismKeyEncryptSk, GLWEBytesOf,
-    GLWECopy, GLWEDecrypt, GLWEEncryptSk, GLWEExternalProduct, GLWEExternalProductInternal,
-    GLWEKeyswitch, GLWENoise, GLWENormalize, GLWEPacking, GLWERotate, GLWESub, GLWETrace, GLWEZero,
-    LWEFromGLWE, DEFAULT_BOUND_XE, DEFAULT_SIGMA_XE,
+    layouts::{GLWEInfos, GLWEToBackendMut},
+    GGLWEToGGSWKeyEncryptSk, GGLWEToGGSWKeyPreparedFactory, GGSWEncryptSk, GGSWPreparedFactory,
+    GLWEAdd, GLWEAutomorphismKeyEncryptSk, GLWEAutomorphismKeyPreparedFactory, GLWEBytesOf,
+    GLWECopy, GLWEDecrypt, GLWEEncryptSk, GLWEExternalProduct, GLWEExternalProductDft,
+    GLWEKeyswitch, GLWENoise, GLWENormalize, GLWEPack, GLWERotate, GLWESecretPreparedFactory,
+    GLWESecretSampling, GLWESub, GLWESwitchingKeyPreparedFactory, GLWEToLWEKeyPreparedFactory,
+    GLWETrace, GLWEZero, LWEFromGLWE, LWESecretSampling,
 };
 use poulpy_hal::{
     api::{ModuleLogN, ModuleN},
     execution::{worker_count, worker_scratch_bytes, TaskExecutor},
-    layouts::{Backend, HostBackend, Module, NoiseInfos, ScratchArena},
+    layouts::{Backend, HostBackend, Module, ScratchArena},
+    AlignedBuf,
 };
 
-/// A host-resident backend with `i64` coefficients stored in `Vec<u8>`.
+/// A host-resident backend with `i64` coefficients stored in [`AlignedBuf`].
 pub trait PhantomBackend:
     for<'a> Backend<
-        OwnedBuf = Vec<u8>,
+        OwnedBuf = AlignedBuf,
         ZnxWord = i64,
         BufRef<'a> = &'a [u8],
         BufMut<'a> = &'a mut [u8],
@@ -56,7 +53,7 @@ pub trait PhantomBackend:
 
 impl<BE> PhantomBackend for BE where
     BE: for<'a> Backend<
-            OwnedBuf = Vec<u8>,
+            OwnedBuf = AlignedBuf,
             ZnxWord = i64,
             BufRef<'a> = &'a [u8],
             BufMut<'a> = &'a mut [u8],
@@ -72,7 +69,6 @@ pub trait PhantomModule<BE: PhantomBackend>:
     + Sync
     + ModuleN
     + ModuleLogN
-    + ModuleCoreAlloc<OwnedBuf = Vec<u8>, ZnxWord = i64>
     + GLWEBytesOf<BE>
     + GLWESecretSampling<BE>
     + LWESecretSampling<BE>
@@ -87,10 +83,10 @@ pub trait PhantomModule<BE: PhantomBackend>:
     + GLWERotate<BE>
     + GLWENormalize<BE>
     + GLWETrace<BE>
-    + GLWEPacking<BE>
+    + GLWEPack<BE>
     + GLWEKeyswitch<BE>
     + GLWEExternalProduct<BE>
-    + GLWEExternalProductInternal<BE>
+    + GLWEExternalProductDft<BE>
     + LWEFromGLWE<BE>
     + GGSWEncryptSk<BE>
     + GGSWPreparedFactory<BE>
@@ -98,15 +94,17 @@ pub trait PhantomModule<BE: PhantomBackend>:
     + GLWEAutomorphismKeyPreparedFactory<BE>
     + GGLWEToGGSWKeyEncryptSk<BE>
     + GGLWEToGGSWKeyPreparedFactory<BE>
-    + Cmux<BE>
-    + Cswap<BE>
+    + GLWESwitchingKeyPreparedFactory<BE>
+    + GLWEToLWEKeyPreparedFactory<BE>
+    + GLWECmux<BE>
+    + GLWECswap<BE>
     + GLWEBlindRotation<BE>
     + GGSWBlindRotation<u32, BE>
     + GLWEBlindRetrieval<BE>
     + GLWEBlindSelection<u32, BE>
-    + ExecuteBDDCircuit<BE>
-    + ExecuteBDDCircuit1WTo1W<BE>
-    + ExecuteBDDCircuit2WTo1W<BE>
+    + BDDCircuitExecute<BE>
+    + BDDCircuitExecute1WTo1W<BE>
+    + BDDCircuitExecute2WTo1W<BE>
     + FheUintPreparedFactory<u32, BE>
     + FheUintPreparedEncryptSk<u32, BE>
 {
@@ -119,7 +117,6 @@ where
         + Sync
         + ModuleN
         + ModuleLogN
-        + ModuleCoreAlloc<OwnedBuf = Vec<u8>, ZnxWord = i64>
         + GLWEBytesOf<BE>
         + GLWESecretSampling<BE>
         + LWESecretSampling<BE>
@@ -134,10 +131,10 @@ where
         + GLWERotate<BE>
         + GLWENormalize<BE>
         + GLWETrace<BE>
-        + GLWEPacking<BE>
+        + GLWEPack<BE>
         + GLWEKeyswitch<BE>
         + GLWEExternalProduct<BE>
-        + GLWEExternalProductInternal<BE>
+        + GLWEExternalProductDft<BE>
         + LWEFromGLWE<BE>
         + GGSWEncryptSk<BE>
         + GGSWPreparedFactory<BE>
@@ -145,15 +142,17 @@ where
         + GLWEAutomorphismKeyPreparedFactory<BE>
         + GGLWEToGGSWKeyEncryptSk<BE>
         + GGLWEToGGSWKeyPreparedFactory<BE>
-        + Cmux<BE>
-        + Cswap<BE>
+        + GLWESwitchingKeyPreparedFactory<BE>
+        + GLWEToLWEKeyPreparedFactory<BE>
+        + GLWECmux<BE>
+        + GLWECswap<BE>
         + GLWEBlindRotation<BE>
         + GGSWBlindRotation<u32, BE>
         + GLWEBlindRetrieval<BE>
         + GLWEBlindSelection<u32, BE>
-        + ExecuteBDDCircuit<BE>
-        + ExecuteBDDCircuit1WTo1W<BE>
-        + ExecuteBDDCircuit2WTo1W<BE>
+        + BDDCircuitExecute<BE>
+        + BDDCircuitExecute1WTo1W<BE>
+        + BDDCircuitExecute2WTo1W<BE>
         + FheUintPreparedFactory<u32, BE>
         + FheUintPreparedEncryptSk<u32, BE>,
 {
@@ -166,6 +165,8 @@ pub trait PhantomBootstrapModule<BRA: BlindRotationAlgo, BE: PhantomBackend>:
     + FheUintPrepare<BRA, BE>
     + BDDKeyEncryptSk<BRA, BE>
     + BDDKeyPreparedFactory<BRA, BE>
+    + BlindRotationKeyPreparedFactory<BRA, BE>
+    + CircuitBootstrappingKeyPreparedFactory<BRA, BE>
     + CircuitBootstrappingExecute<BRA, BE>
 {
 }
@@ -178,14 +179,10 @@ where
         + FheUintPrepare<BRA, BE>
         + BDDKeyEncryptSk<BRA, BE>
         + BDDKeyPreparedFactory<BRA, BE>
+        + BlindRotationKeyPreparedFactory<BRA, BE>
+        + CircuitBootstrappingKeyPreparedFactory<BRA, BE>
         + CircuitBootstrappingExecute<BRA, BE>,
 {
-}
-
-/// Default Gaussian encryption noise for a ciphertext described by `infos`.
-pub(crate) fn default_noise_infos<A: GLWEInfos>(infos: &A) -> NoiseInfos {
-    NoiseInfos::new(infos.k().as_usize(), DEFAULT_SIGMA_XE, DEFAULT_BOUND_XE)
-        .expect("default encryption noise parameters are valid")
 }
 
 /// Per-worker scratch size, aligned for the backend, that a parallel loop must
@@ -278,11 +275,11 @@ impl<'a, C: GetBitCircuitInfo> GetBitCircuitInfo for BitCircuitWindow<'a, C> {
 /// Evaluates `circuit` on `inputs` over at most `threads` workers.
 ///
 /// On a backend with a parallel task executor (the `*Rayon` backends) this is
-/// exactly poulpy's `execute_bdd_circuit_multi_thread`. On the serial CPU
+/// exactly poulpy's `bdd_circuit_execute_multi_thread`. On the serial CPU
 /// backends that call runs on one thread, so the output bits are spread over
 /// `std::thread::scope` workers instead, each evaluating one bit through a
 /// [`BitCircuitWindow`] (see [`for_each_with_scratch`]).
-pub(crate) fn execute_bdd_circuit_parallel<BE, G, C, O>(
+pub(crate) fn bdd_circuit_execute_parallel<BE, G, C, O>(
     threads: usize,
     module: &Module<BE>,
     out: &mut [O],
@@ -297,7 +294,7 @@ pub(crate) fn execute_bdd_circuit_parallel<BE, G, C, O>(
     O: GLWEToBackendMut<BE> + GLWEInfos + Send,
 {
     if BE::TaskExecutor::IS_PARALLEL {
-        module.execute_bdd_circuit_multi_thread(threads, out, inputs, circuit, scratch);
+        module.bdd_circuit_execute_multi_thread(threads, out, inputs, circuit, scratch);
         return;
     }
     let output_size: usize = circuit.output_size();
@@ -308,9 +305,9 @@ pub(crate) fn execute_bdd_circuit_parallel<BE, G, C, O>(
     if output_size == 0 {
         return;
     }
-    let per_worker: usize = worker_bytes::<BE>(module.execute_bdd_circuit_tmp_bytes(
-        &out[0],
+    let per_worker: usize = worker_bytes::<BE>(module.bdd_circuit_execute_tmp_bytes(
         circuit.max_state_size(),
+        &out[0],
         inputs.get_bit(0),
     ));
     for_each_with_scratch(
@@ -321,7 +318,7 @@ pub(crate) fn execute_bdd_circuit_parallel<BE, G, C, O>(
         scratch,
         &|bit, out_i, scratch| {
             let window = BitCircuitWindow { circuit, bit };
-            module.execute_bdd_circuit(
+            module.bdd_circuit_execute(
                 std::slice::from_mut(out_i),
                 inputs,
                 &window,
@@ -338,29 +335,30 @@ pub(crate) fn execute_bdd_circuit_parallel<BE, G, C, O>(
 pub mod prelude {
     pub use poulpy_bin_fhe::{
         bdd_arithmetic::{
-            BDDKeyEncryptSk, BDDKeyHelper, BDDKeyInfos, BDDKeyPreparedFactory, Cmux, Cswap,
-            ExecuteBDDCircuit, ExecuteBDDCircuit1WTo1W, ExecuteBDDCircuit2WTo1W, FheUintPrepare,
-            FheUintPreparedEncryptSk, FheUintPreparedFactory, GGSWBlindRotation,
-            GLWEBlindRetrieval, GLWEBlindRotation, GLWEBlindSelection, GetGGSWBit, GetGGSWBitMut,
+            BDDKeyHelper, BDDKeyInfos, FheUintPreparedFactory, GetGGSWBit, GetGGSWBitMut,
+            ScratchArenaTakeFheUint,
         },
         blind_rotation::BlindRotationKeyInfos,
-        circuit_bootstrapping::{CircuitBootstrappingExecute, CircuitBootstrappingKeyInfos},
+        circuit_bootstrapping::CircuitBootstrappingKeyInfos,
+        BDDCircuitExecute, BDDCircuitExecute1WTo1W, BDDCircuitExecute2WTo1W, BDDKeyEncryptSk,
+        BDDKeyPreparedFactory, CircuitBootstrappingExecute, CircuitBootstrappingKeyPreparedFactory,
+        FheUintPrepare, FheUintPreparedEncryptSk, GGSWBlindRotation, GLWEBlindRetrieval,
+        GLWEBlindRotation, GLWEBlindSelection, GLWECmux, GLWECswap,
     };
     pub use poulpy_core::{
         layouts::{
-            prepared::{
-                GGLWEPreparedToBackendRef, GGSWPreparedToBackendMut, GGSWPreparedToBackendRef,
-            },
-            GGLWEInfos, GGLWEToGGSWKeyPreparedFactory, GGSWInfos, GGSWPreparedFactory,
-            GGSWToBackendMut, GGSWToBackendRef, GLWEAutomorphismKeyPreparedFactory, GLWEInfos,
-            GLWESecretPreparedFactory, GLWESecretSampling, GLWEToBackendMut, GLWEToBackendRef,
-            GetAutomorphismKey, GetGaloisElement, LWEInfos, LWESecretSampling, ModuleCoreAlloc,
-            SetGaloisElement,
+            GGLWEInfos, GGLWEPreparedToBackendRef, GGSWInfos, GGSWPreparedToBackendMut,
+            GGSWPreparedToBackendRef, GGSWToBackendMut, GGSWToBackendRef, GLWEAlloc,
+            GLWEAutomorphismKeyAlloc, GLWEInfos, GLWEPlaintextAlloc, GLWESecretAlloc,
+            GLWEToBackendMut, GLWEToBackendRef, GetAutomorphismKey, GetGaloisElement, LWEAlloc,
+            LWEInfos, LWESecretAlloc, SetGaloisElement,
         },
-        GGLWEToGGSWKeyEncryptSk, GGSWEncryptSk, GLWEAdd, GLWEAutomorphismKeyEncryptSk, GLWEBytesOf,
+        GGLWEToGGSWKeyEncryptSk, GGLWEToGGSWKeyPreparedFactory, GGSWEncryptSk, GGSWPreparedFactory,
+        GLWEAdd, GLWEAutomorphismKeyEncryptSk, GLWEAutomorphismKeyPreparedFactory, GLWEBytesOf,
         GLWECopy, GLWEDecrypt, GLWEEncryptSk, GLWEExternalProduct, GLWEKeyswitch, GLWENoise,
-        GLWENormalize, GLWEPacking, GLWERotate, GLWESub, GLWETrace, GLWEZero, GetDistribution,
-        LWEFromGLWE, ScratchArenaTakeCore,
+        GLWENormalize, GLWEPack, GLWERotate, GLWESecretPreparedFactory, GLWESecretSampling,
+        GLWESub, GLWETrace, GLWEZero, GetDistribution, LWEFromGLWE, LWESecretSampling,
+        ScratchArenaTakeGGSW, ScratchArenaTakeGLWE, ScratchArenaTakeLWE,
     };
     pub use poulpy_hal::api::{
         ModuleLogN, ModuleN, ModuleNew, ScratchOwnedAlloc, ScratchOwnedBorrow,

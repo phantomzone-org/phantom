@@ -1,15 +1,15 @@
 use poulpy_bin_fhe::{
     bdd_arithmetic::{
-        Add, And, ExecuteBDDCircuit2WTo1W, FheUint, FheUintPrepared, Or, Sll, Slt, Sltu, Sra, Srl,
-        Sub, UnsignedInteger, Xor,
+        FheUint, FheUintAdd, FheUintAnd, FheUintOr, FheUintPrepared, FheUintSll, FheUintSlt,
+        FheUintSltu, FheUintSra, FheUintSrl, FheUintSub, FheUintXor, UnsignedInteger,
     },
-    define_bdd_2w_to_1w_trait, impl_bdd_2w_to_1w_trait,
+    BDDCircuitExecute2WTo1W,
 };
-use poulpy_core::{
-    layouts::{GGSWInfos, GLWEInfos, GLWEToBackendMut, GetAutomorphismKey},
-    GLWEBytesOf,
+use poulpy_core::layouts::{GGSWInfos, GLWEInfos, GetAutomorphismKey};
+use poulpy_hal::{
+    layouts::{Module, ScratchArena},
+    AlignedBuf,
 };
-use poulpy_hal::layouts::{Backend, Module, ScratchArena};
 
 #[allow(unused_imports)]
 use crate::backend::prelude::*;
@@ -18,32 +18,92 @@ use crate::{
     RD_UPDATE,
 };
 
-define_bdd_2w_to_1w_trait!(pub Auipc, auipc);
-impl_bdd_2w_to_1w_trait!(
-    Auipc,
-    auipc,
-    u32,
-    crate::codegen::codegen_auipc::AnyBitCircuit,
-    crate::codegen::codegen_auipc::OUTPUT_CIRCUITS
-);
+/// Defines a two-word to one-word operation on `FheUint<AlignedBuf, u32, i64>`
+/// backed by a generated BDD circuit, with the same method shape as poulpy's
+/// own `FheUint*` arithmetic traits.
+macro_rules! define_rd_update_op {
+    ($trait_name:ident, $method_name:ident, $output_circuits:path) => {
+        paste::paste! {
+            pub trait $trait_name<BE: PhantomBackend> {
+                #[allow(clippy::too_many_arguments)]
+                fn [<$method_name _multi_thread>]<H>(
+                    &mut self,
+                    module: &Module<BE>,
+                    threads: usize,
+                    a: &FheUintPrepared<AlignedBuf, u32, BE>,
+                    b: &FheUintPrepared<AlignedBuf, u32, BE>,
+                    key: &H,
+                    scratch: &mut ScratchArena<'_, BE>,
+                ) where
+                    H: GetAutomorphismKey<BE>,
+                    Module<BE>: BDDCircuitExecute2WTo1W<BE>;
 
-define_bdd_2w_to_1w_trait!(pub Jalr, jalr);
-impl_bdd_2w_to_1w_trait!(
-    Jalr,
-    jalr,
-    u32,
-    crate::codegen::codegen_jalr::AnyBitCircuit,
-    crate::codegen::codegen_jalr::OUTPUT_CIRCUITS
-);
+                fn [<$method_name _tmp_bytes>]<R, G, H>(
+                    &self,
+                    module: &Module<BE>,
+                    res_infos: &R,
+                    ggsw_infos: &G,
+                    key: &H,
+                ) -> usize
+                where
+                    R: GLWEInfos,
+                    G: GGSWInfos,
+                    H: GetAutomorphismKey<BE>,
+                    Module<BE>: BDDCircuitExecute2WTo1W<BE>;
+            }
 
-define_bdd_2w_to_1w_trait!(pub Lui, lui);
-impl_bdd_2w_to_1w_trait!(
-    Lui,
-    lui,
-    u32,
-    crate::codegen::codegen_lui::AnyBitCircuit,
-    crate::codegen::codegen_lui::OUTPUT_CIRCUITS
-);
+            impl<BE: PhantomBackend> $trait_name<BE> for FheUint<AlignedBuf, u32, i64> {
+                fn [<$method_name _multi_thread>]<H>(
+                    &mut self,
+                    module: &Module<BE>,
+                    threads: usize,
+                    a: &FheUintPrepared<AlignedBuf, u32, BE>,
+                    b: &FheUintPrepared<AlignedBuf, u32, BE>,
+                    key: &H,
+                    scratch: &mut ScratchArena<'_, BE>,
+                ) where
+                    H: GetAutomorphismKey<BE>,
+                    Module<BE>: BDDCircuitExecute2WTo1W<BE>,
+                {
+                    module.bdd_circuit_execute_2w_to_1w_multi_thread(
+                        threads,
+                        self,
+                        a,
+                        b,
+                        &$output_circuits,
+                        key,
+                        scratch,
+                    )
+                }
+
+                fn [<$method_name _tmp_bytes>]<R, G, H>(
+                    &self,
+                    module: &Module<BE>,
+                    res_infos: &R,
+                    ggsw_infos: &G,
+                    key: &H,
+                ) -> usize
+                where
+                    R: GLWEInfos,
+                    G: GGSWInfos,
+                    H: GetAutomorphismKey<BE>,
+                    Module<BE>: BDDCircuitExecute2WTo1W<BE>,
+                {
+                    module.bdd_circuit_execute_2w_to_1w_tmp_bytes::<_, u32, _, _, _>(
+                        res_infos,
+                        ggsw_infos,
+                        &$output_circuits,
+                        key,
+                    )
+                }
+            }
+        }
+    };
+}
+
+define_rd_update_op!(Auipc, auipc, crate::codegen::codegen_auipc::OUTPUT_CIRCUITS);
+define_rd_update_op!(Jalr, jalr, crate::codegen::codegen_jalr::OUTPUT_CIRCUITS);
+define_rd_update_op!(Lui, lui, crate::codegen::codegen_lui::OUTPUT_CIRCUITS);
 
 pub trait Evaluate<T: UnsignedInteger, BE: PhantomBackend> {
     /// Scratch bytes needed by [`Self::eval_enc`] with one thread.
@@ -65,12 +125,12 @@ pub trait Evaluate<T: UnsignedInteger, BE: PhantomBackend> {
         &self,
         threads: usize,
         module: &Module<BE>,
-        res: &mut FheUint<Vec<u8>, u32, i64>,
-        rs1: &FheUintPrepared<Vec<u8>, u32, BE>,
-        rs2: &FheUintPrepared<Vec<u8>, u32, BE>,
-        imm: &FheUintPrepared<Vec<u8>, u32, BE>,
-        pc: &FheUintPrepared<Vec<u8>, u32, BE>,
-        ram: &FheUint<Vec<u8>, u32, i64>,
+        res: &mut FheUint<AlignedBuf, u32, i64>,
+        rs1: &FheUintPrepared<AlignedBuf, u32, BE>,
+        rs2: &FheUintPrepared<AlignedBuf, u32, BE>,
+        imm: &FheUintPrepared<AlignedBuf, u32, BE>,
+        pc: &FheUintPrepared<AlignedBuf, u32, BE>,
+        ram: &FheUint<AlignedBuf, u32, i64>,
         keys: &H,
         scratch: &mut ScratchArena<'_, BE>,
     ) where
@@ -93,15 +153,17 @@ impl<BE: PhantomBackend> Evaluate<u32, BE> for RD_UPDATE {
         Module<BE>: PhantomModule<BE>,
     {
         // A `FheUint` is only needed to name the op's `*_tmp_bytes` method.
-        let probe: FheUint<Vec<u8>, u32, i64> =
+        let probe: FheUint<AlignedBuf, u32, i64> =
             FheUint::alloc(module, res_infos.base2k(), res_infos.k(), res_infos.rank());
-        // The load ops isolate bytes with rotations and traces.
-        let atk = keys
-            .get_automorphism_key(-1, res_infos.k())
-            .unwrap_or_else(|e| panic!("{e}"));
+        // The load ops copy the loaded word, then zero and sign-extend bytes.
         let byte_ops: usize = module
-            .glwe_trace_tmp_bytes(res_infos, res_infos, &atk)
-            .max(module.glwe_rotate_tmp_bytes());
+            .glwe_copy_tmp_bytes(res_infos, res_infos)
+            .max(FheUint::<AlignedBuf, u32, i64>::zero_byte_tmp_bytes(
+                module, res_infos, keys,
+            ))
+            .max(FheUint::<AlignedBuf, u32, i64>::sext_tmp_bytes(
+                module, res_infos, keys,
+            ));
         match self {
             Self::NONE => 0,
             Self::AUIPC => probe.auipc_tmp_bytes(module, res_infos, ggsw_infos, keys),
@@ -126,12 +188,12 @@ impl<BE: PhantomBackend> Evaluate<u32, BE> for RD_UPDATE {
         &self,
         threads: usize,
         module: &Module<BE>,
-        res: &mut FheUint<Vec<u8>, u32, i64>,
-        rs1: &FheUintPrepared<Vec<u8>, u32, BE>,
-        rs2: &FheUintPrepared<Vec<u8>, u32, BE>,
-        imm: &FheUintPrepared<Vec<u8>, u32, BE>,
-        pc: &FheUintPrepared<Vec<u8>, u32, BE>,
-        ram: &FheUint<Vec<u8>, u32, i64>,
+        res: &mut FheUint<AlignedBuf, u32, i64>,
+        rs1: &FheUintPrepared<AlignedBuf, u32, BE>,
+        rs2: &FheUintPrepared<AlignedBuf, u32, BE>,
+        imm: &FheUintPrepared<AlignedBuf, u32, BE>,
+        pc: &FheUintPrepared<AlignedBuf, u32, BE>,
+        ram: &FheUint<AlignedBuf, u32, i64>,
         keys: &H,
         scratch: &mut ScratchArena<'_, BE>,
     ) where
@@ -140,55 +202,55 @@ impl<BE: PhantomBackend> Evaluate<u32, BE> for RD_UPDATE {
     {
         match self {
             Self::NONE => {}
-            Self::AUIPC => res.auipc_multi_thread(threads, module, pc, imm, keys, scratch),
-            Self::JAL => res.jalr_multi_thread(threads, module, pc, pc, keys, scratch), // ok? second input is not used
-            Self::JALR => res.jalr_multi_thread(threads, module, pc, pc, keys, scratch), // ok? second input is not used
-            Self::LUI => res.lui_multi_thread(threads, module, imm, imm, keys, scratch),
-            Self::ADD => res.add_multi_thread(threads, module, rs1, rs2, keys, scratch),
-            Self::SUB => res.sub_multi_thread(threads, module, rs1, rs2, keys, scratch),
-            Self::SLL => res.sll_multi_thread(threads, module, rs1, rs2, keys, scratch),
-            Self::SLT => res.slt_multi_thread(threads, module, rs1, rs2, keys, scratch),
-            Self::SLTU => res.sltu_multi_thread(threads, module, rs1, rs2, keys, scratch),
-            Self::XOR => res.xor_multi_thread(threads, module, rs1, rs2, keys, scratch),
-            Self::SRL => res.srl_multi_thread(threads, module, rs1, rs2, keys, scratch),
-            Self::SRA => res.sra_multi_thread(threads, module, rs1, rs2, keys, scratch),
-            Self::OR => res.or_multi_thread(threads, module, rs1, rs2, keys, scratch),
-            Self::ADDI => res.add_multi_thread(threads, module, rs1, imm, keys, scratch),
-            Self::AND => res.and_multi_thread(threads, module, rs1, rs2, keys, scratch),
-            Self::SLTIU => res.sltu_multi_thread(threads, module, rs1, imm, keys, scratch),
-            Self::XORI => res.xor_multi_thread(threads, module, rs1, imm, keys, scratch),
-            Self::ORI => res.or_multi_thread(threads, module, rs1, imm, keys, scratch),
-            Self::ANDI => res.and_multi_thread(threads, module, rs1, imm, keys, scratch),
-            Self::SLLI => res.sll_multi_thread(threads, module, rs1, imm, keys, scratch),
-            Self::SRLI => res.srl_multi_thread(threads, module, rs1, imm, keys, scratch),
-            Self::SRAI => res.sra_multi_thread(threads, module, rs1, imm, keys, scratch),
-            Self::SLTI => res.slt_multi_thread(threads, module, rs1, imm, keys, scratch),
+            Self::AUIPC => res.auipc_multi_thread(module, threads, pc, imm, keys, scratch),
+            Self::JAL => res.jalr_multi_thread(module, threads, pc, pc, keys, scratch), // ok? second input is not used
+            Self::JALR => res.jalr_multi_thread(module, threads, pc, pc, keys, scratch), // ok? second input is not used
+            Self::LUI => res.lui_multi_thread(module, threads, imm, imm, keys, scratch),
+            Self::ADD => res.add_multi_thread(module, threads, rs1, rs2, keys, scratch),
+            Self::SUB => res.sub_multi_thread(module, threads, rs1, rs2, keys, scratch),
+            Self::SLL => res.sll_multi_thread(module, threads, rs1, rs2, keys, scratch),
+            Self::SLT => res.slt_multi_thread(module, threads, rs1, rs2, keys, scratch),
+            Self::SLTU => res.sltu_multi_thread(module, threads, rs1, rs2, keys, scratch),
+            Self::XOR => res.xor_multi_thread(module, threads, rs1, rs2, keys, scratch),
+            Self::SRL => res.srl_multi_thread(module, threads, rs1, rs2, keys, scratch),
+            Self::SRA => res.sra_multi_thread(module, threads, rs1, rs2, keys, scratch),
+            Self::OR => res.or_multi_thread(module, threads, rs1, rs2, keys, scratch),
+            Self::ADDI => res.add_multi_thread(module, threads, rs1, imm, keys, scratch),
+            Self::AND => res.and_multi_thread(module, threads, rs1, rs2, keys, scratch),
+            Self::SLTIU => res.sltu_multi_thread(module, threads, rs1, imm, keys, scratch),
+            Self::XORI => res.xor_multi_thread(module, threads, rs1, imm, keys, scratch),
+            Self::ORI => res.or_multi_thread(module, threads, rs1, imm, keys, scratch),
+            Self::ANDI => res.and_multi_thread(module, threads, rs1, imm, keys, scratch),
+            Self::SLLI => res.sll_multi_thread(module, threads, rs1, imm, keys, scratch),
+            Self::SRLI => res.srl_multi_thread(module, threads, rs1, imm, keys, scratch),
+            Self::SRAI => res.sra_multi_thread(module, threads, rs1, imm, keys, scratch),
+            Self::SLTI => res.slt_multi_thread(module, threads, rs1, imm, keys, scratch),
             Self::LB => {
-                module.glwe_copy(res, ram);
+                module.glwe_copy(res, ram, scratch);
                 res.zero_byte(module, 1, keys, scratch);
                 res.zero_byte(module, 2, keys, scratch);
                 res.zero_byte(module, 3, keys, scratch);
                 //res.sext(module, 0, keys, scratch);
             }
             Self::LBU => {
-                module.glwe_copy(res, ram);
+                module.glwe_copy(res, ram, scratch);
                 res.zero_byte(module, 1, keys, scratch);
                 res.zero_byte(module, 2, keys, scratch);
                 res.zero_byte(module, 3, keys, scratch);
             }
             Self::LH => {
-                module.glwe_copy(res, ram);
+                module.glwe_copy(res, ram, scratch);
                 res.zero_byte(module, 2, keys, scratch);
                 res.zero_byte(module, 3, keys, scratch);
                 res.sext(module, 1, keys, scratch);
             }
             Self::LHU => {
-                module.glwe_copy(res, ram);
+                module.glwe_copy(res, ram, scratch);
                 res.zero_byte(module, 2, keys, scratch);
                 res.zero_byte(module, 3, keys, scratch);
             }
             Self::LW => {
-                module.glwe_copy(res, ram);
+                module.glwe_copy(res, ram, scratch);
             }
             _ => {
                 unimplemented!()
@@ -204,12 +266,12 @@ pub(crate) fn eval_ops_parallel<H, BE: PhantomBackend>(
     threads: usize,
     module: &Module<BE>,
     ops: &[RD_UPDATE],
-    res: &mut [FheUint<Vec<u8>, u32, i64>],
-    rs1: &FheUintPrepared<Vec<u8>, u32, BE>,
-    rs2: &FheUintPrepared<Vec<u8>, u32, BE>,
-    imm: &FheUintPrepared<Vec<u8>, u32, BE>,
-    pc: &FheUintPrepared<Vec<u8>, u32, BE>,
-    ram: &FheUint<Vec<u8>, u32, i64>,
+    res: &mut [FheUint<AlignedBuf, u32, i64>],
+    rs1: &FheUintPrepared<AlignedBuf, u32, BE>,
+    rs2: &FheUintPrepared<AlignedBuf, u32, BE>,
+    imm: &FheUintPrepared<AlignedBuf, u32, BE>,
+    pc: &FheUintPrepared<AlignedBuf, u32, BE>,
+    ram: &FheUint<AlignedBuf, u32, i64>,
     keys: &H,
     scratch: &mut ScratchArena<'_, BE>,
 ) where

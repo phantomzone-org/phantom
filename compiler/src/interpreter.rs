@@ -20,10 +20,11 @@ use poulpy_core::layouts::{GLWESecret, GLWESecretPrepared, LWESecret};
     target_feature = "fma"
 ))]
 use poulpy_cpu_avx::{FFT64Avx, FFT64AvxRayon};
-use poulpy_cpu_ref::FFT64Ref;
+use poulpy_cpu_portable::FFT64Portable;
 use poulpy_hal::{
     layouts::{Module, ScratchOwned},
     source::Source,
+    AlignedBuf,
 };
 use testvm::TestVM;
 
@@ -219,8 +220,8 @@ impl RunOptions {
 /// The encrypted VM on one backend; construct it through [`Phantom::encrypted_vm_with`].
 pub struct EncryptedVMImpl<BE: PhantomBackend> {
     params: CryptographicParameters<BE>,
-    sk_prepared: GLWESecretPrepared<Vec<u8>, BE>,
-    key_prepared: VMKeysPrepared<Vec<u8>, CGGI, BE>,
+    sk_prepared: GLWESecretPrepared<AlignedBuf, BE>,
+    key_prepared: VMKeysPrepared<AlignedBuf, CGGI, BE>,
     interpreter: Interpreter<BE>,
     output_info: OutputInfo,
     ram_offset: usize,
@@ -249,10 +250,10 @@ where
 
         // Generates a new secret-key along with the public evaluation keys.
         let module = params.module();
-        let mut sk_glwe: GLWESecret<Vec<u8>, i64> = module.glwe_secret_alloc(params.rank());
+        let mut sk_glwe: GLWESecret<AlignedBuf, i64> = module.glwe_secret_alloc(params.rank());
         module.glwe_secret_fill_ternary_prob(&mut sk_glwe, 0.5, &mut source_xs);
 
-        let mut sk_lwe: LWESecret<Vec<u8>, i64> = module.lwe_secret_alloc(params.n_lwe());
+        let mut sk_lwe: LWESecret<AlignedBuf, i64> = module.lwe_secret_alloc(params.n_lwe());
         module.lwe_secret_fill_binary_block(&mut sk_lwe, params.lwe_block_size(), &mut source_xs);
 
         let rom_size = phantom.boot_rom.size >> 2;
@@ -263,7 +264,7 @@ where
             Interpreter::new(&params, rom_size, ram_size)
         };
 
-        let mut sk_prepared: GLWESecretPrepared<Vec<u8>, BE> =
+        let mut sk_prepared: GLWESecretPrepared<AlignedBuf, BE> =
             module.glwe_secret_prepared_alloc(params.rank());
         module.glwe_secret_prepare(&mut sk_prepared, &sk_glwe);
 
@@ -275,10 +276,10 @@ where
             &mut source_xe,
             &mut scratch.borrow(),
         );
-        let key: VMKeys<Vec<u8>, CGGI> =
+        let key: VMKeys<AlignedBuf, CGGI> =
             VMKeys::encrypt_sk(&params, &sk_lwe, &sk_glwe, &mut source_xa, &mut source_xe);
 
-        let mut key_prepared: VMKeysPrepared<Vec<u8>, CGGI, BE> = VMKeysPrepared::alloc(&params);
+        let mut key_prepared: VMKeysPrepared<AlignedBuf, CGGI, BE> = VMKeysPrepared::alloc(&params);
         key_prepared.prepare(module, &key, &mut scratch.borrow());
 
         interpreter.ram_encrypt_sk(
@@ -355,7 +356,7 @@ where
 
 /// The encrypted VM, on the backend chosen at construction (see [`Backend`]).
 pub enum EncryptedVM {
-    Fft64Ref(Box<EncryptedVMImpl<FFT64Ref>>),
+    Fft64Ref(Box<EncryptedVMImpl<FFT64Portable>>),
     #[cfg(all(
         target_arch = "x86_64",
         target_feature = "avx2",

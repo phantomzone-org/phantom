@@ -3,21 +3,19 @@ use std::f64;
 use poulpy_bin_fhe::bdd_arithmetic::{
     FheUint, FheUintPrepared, FromBits, GLWEBlindRetriever, GetGGSWBit, ToBits,
 };
-use poulpy_core::{
-    layouts::{
-        GGLWEInfos, GGSWInfos, GLWEInfos, GLWELayout, GLWEPlaintext, GLWEPlaintextLayout,
-        GLWESecretPreparedToBackendRef, GLWEToBackendMut, GetAutomorphismKey, TorusPrecision, GLWE,
-    },
-    ScratchArenaTakeCore,
+use poulpy_core::layouts::{
+    GGLWEInfos, GGSWInfos, GLWEInfos, GLWELayout, GLWEPlaintext, GLWEPlaintextLayout,
+    GLWESecretPreparedToBackendRef, GLWEToBackendMut, GetAutomorphismKey, TorusPrecision, GLWE,
 };
 use poulpy_hal::{
     layouts::{Module, ScratchArena},
     source::Source,
+    AlignedBuf,
 };
 
 #[allow(unused_imports)]
 use crate::backend::prelude::*;
-use crate::backend::{default_noise_infos, for_each_with_scratch, PhantomBackend, PhantomModule};
+use crate::backend::{for_each_with_scratch, PhantomBackend, PhantomModule};
 
 pub struct Memory {
     bits: Vec<BitArray>,
@@ -175,9 +173,17 @@ impl Memory {
             scratch,
             &|_, subram, scratch| {
                 let (mut tmp, mut scratch_1) = scratch.borrow().take_glwe_scratch(&glwe_infos);
-                let a: &mut GLWE<Vec<u8>, i64> = &mut subram.data[poly];
+                let a: &mut GLWE<AlignedBuf, i64> = &mut subram.data[poly];
                 module.glwe_rotate_assign(-(idx as i64), a, &mut scratch_1);
-                module.glwe_trace(&mut tmp, 0, a, keys, &mut scratch_1);
+                module.glwe_trace(
+                    &mut tmp,
+                    0..module.log_n(),
+                    false,
+                    true,
+                    a,
+                    keys,
+                    &mut scratch_1,
+                );
                 module.glwe_sub_assign(a, &tmp);
                 module.glwe_rotate_assign(idx as i64, a, &mut scratch_1);
             },
@@ -188,8 +194,8 @@ impl Memory {
         &mut self,
         threads: usize,
         module: &Module<BE>,
-        res: &mut FheUint<Vec<u8>, u32, i64>,
-        address: &FheUintPrepared<Vec<u8>, u32, BE>,
+        res: &mut FheUint<AlignedBuf, u32, i64>,
+        address: &FheUintPrepared<AlignedBuf, u32, BE>,
         offset: usize,
         keys: &H,
         scratch: &mut ScratchArena<'_, BE>,
@@ -233,7 +239,7 @@ impl Memory {
         &mut self,
         threads: usize,
         module: &Module<BE>,
-        res: &mut FheUint<Vec<u8>, u32, i64>,
+        res: &mut FheUint<AlignedBuf, u32, i64>,
         address: &A,
         offset: usize,
         keys: &H,
@@ -285,7 +291,7 @@ impl Memory {
         &mut self,
         threads: usize,
         module: &Module<BE>,
-        w: &FheUint<Vec<u8>, u32, i64>, // Must encrypt [w, 0, 0, ..., 0];
+        w: &FheUint<AlignedBuf, u32, i64>, // Must encrypt [w, 0, 0, ..., 0];
         address: &A,
         offset: usize,
         keys: &H,
@@ -308,7 +314,10 @@ impl Memory {
                 &self.bits[0].data[0],
                 address,
                 &key_infos,
-            ) + module.glwe_bytes_of_from_infos(w),
+            )
+            .max(FheUint::<AlignedBuf, u32, i64>::get_bit_glwe_tmp_bytes(
+                module, w, keys,
+            )) + module.glwe_bytes_of_from_infos(w),
         );
 
         for_each_with_scratch(
@@ -339,7 +348,7 @@ impl Memory {
         &mut self,
         threads: usize,
         module: &Module<BE>,
-        w: &FheUint<Vec<u8>, u32, i64>, // Must encrypt [w, 0, 0, ..., 0];
+        w: &FheUint<AlignedBuf, u32, i64>, // Must encrypt [w, 0, 0, ..., 0];
         address: &A,
         offset: usize,
         keys: &H,
@@ -362,7 +371,10 @@ impl Memory {
                 &self.bits[0].data[0],
                 address,
                 &key_infos,
-            ) + module.glwe_bytes_of_from_infos(w),
+            )
+            .max(FheUint::<AlignedBuf, u32, i64>::get_bit_glwe_tmp_bytes(
+                module, w, keys,
+            )) + module.glwe_bytes_of_from_infos(w),
         );
 
         for_each_with_scratch(
@@ -382,8 +394,8 @@ impl Memory {
 }
 
 struct BitArray {
-    data: Vec<GLWE<Vec<u8>, i64>>,
-    retriever: GLWEBlindRetriever<Vec<u8>, i64>,
+    data: Vec<GLWE<AlignedBuf, i64>>,
+    retriever: GLWEBlindRetriever<AlignedBuf, i64>,
     bit_size: usize,
 }
 
@@ -423,8 +435,7 @@ impl BitArray {
         Module<BE>: PhantomModule<BE>,
         S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
     {
-        let noise = default_noise_infos(&self.data[0]);
-        let mut pt: GLWEPlaintext<Vec<u8>, i64> =
+        let mut pt: GLWEPlaintext<AlignedBuf, i64> =
             module.glwe_plaintext_alloc_from_infos(&self.plaintext_infos());
         let mut data_i64: Vec<i64> = vec![0i64; module.n()];
 
@@ -436,7 +447,7 @@ impl BitArray {
             }
 
             pt.encode_vec_i64(&data_i64, TorusPrecision(2));
-            module.glwe_encrypt_sk(ct, &pt, sk_prepared, &noise, source_xe, source_xa, scratch);
+            module.glwe_encrypt_sk(ct, &pt, sk_prepared, source_xe, source_xa, scratch);
         }
     }
 
@@ -451,7 +462,7 @@ impl BitArray {
         Module<BE>: PhantomModule<BE>,
         S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
     {
-        let mut pt: GLWEPlaintext<Vec<u8>, i64> =
+        let mut pt: GLWEPlaintext<AlignedBuf, i64> =
             module.glwe_plaintext_alloc_from_infos(&self.plaintext_infos());
         let mut data_i64: Vec<i64> = vec![0i64; module.n()];
 
@@ -476,7 +487,7 @@ impl BitArray {
         Module<BE>: PhantomModule<BE>,
         S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
     {
-        let mut pt: GLWEPlaintext<Vec<u8>, i64> =
+        let mut pt: GLWEPlaintext<AlignedBuf, i64> =
             module.glwe_plaintext_alloc_from_infos(&self.plaintext_infos());
         let mut data_i64: Vec<i64> = vec![0i64; module.n()];
 
@@ -510,7 +521,7 @@ impl BitArray {
         A: GGSWInfos,
     {
         GLWEBlindRetriever::retrieve_tmp_bytes(module, res, addr)
-            .max(module.glwe_blind_rotation_tmp_bytes(res, addr))
+            .max(module.glwe_blind_rotation_tmp_bytes(res, res, addr))
     }
 
     fn retrieve_stateless<R, A, BE: PhantomBackend>(
@@ -535,12 +546,12 @@ impl BitArray {
         );
 
         module.glwe_blind_rotation_assign(
-            res,
-            address,
             false,
             offset,
             module.log_n().min(self.bit_size),
             0,
+            res,
+            address,
             scratch,
         );
     }
@@ -558,14 +569,16 @@ impl BitArray {
     {
         // The blind rotation over the low address bits always runs; the
         // conditional swaps only when the memory spans several polynomials.
-        let rotation: usize = module.glwe_blind_rotation_tmp_bytes(res, addr);
+        let rotation: usize = module.glwe_blind_rotation_tmp_bytes(res, res, addr);
         let retrieval: usize = if bit_size > module.log_n() {
             module.glwe_blind_retrieval_tmp_bytes(res, addr)
         } else {
             0
         };
 
-        rotation.max(retrieval)
+        rotation
+            .max(retrieval)
+            .max(module.glwe_copy_tmp_bytes(res, res))
     }
 
     fn retrieve_statefull<R, A, BE: PhantomBackend>(
@@ -581,24 +594,24 @@ impl BitArray {
         A: GetGGSWBit<BE> + 'static,
     {
         if self.bit_size > module.log_n() {
-            module.glwe_blind_retrieval_statefull(
-                &mut self.data,
-                address,
+            module.glwe_blind_retrieval_stateful_assign(
                 offset + module.log_n(),
                 self.bit_size - module.log_n(),
+                &mut self.data,
+                address,
                 scratch,
             );
         }
         module.glwe_blind_rotation_assign(
-            &mut self.data[0],
-            address,
             false,
             offset,
             module.log_n().min(self.bit_size),
             0,
+            &mut self.data[0],
+            address,
             scratch,
         );
-        module.glwe_copy(res, &self.data[0]);
+        module.glwe_copy(res, &self.data[0], scratch);
     }
 
     fn retrieve_statefull_rev_tmp_bytes<R, A, K, BE: PhantomBackend>(
@@ -620,7 +633,7 @@ impl BitArray {
                 .max(module.glwe_normalize_tmp_bytes());
         // The blind rotation over the low address bits always runs; the
         // conditional swaps only when the memory spans several polynomials.
-        let rotation: usize = module.glwe_blind_rotation_tmp_bytes(res, addr);
+        let rotation: usize = module.glwe_blind_rotation_tmp_bytes(res, res, addr);
         let retrieval: usize = if bit_size > module.log_n() {
             module.glwe_blind_retrieval_tmp_bytes(res, addr)
         } else {
@@ -646,7 +659,15 @@ impl BitArray {
     {
         {
             let (mut tmp, mut scratch_1) = scratch.borrow().take_glwe_scratch(&self.data[0]);
-            module.glwe_trace(&mut tmp, 0, &self.data[0], keys, &mut scratch_1);
+            module.glwe_trace(
+                &mut tmp,
+                0..module.log_n(),
+                false,
+                true,
+                &self.data[0],
+                keys,
+                &mut scratch_1,
+            );
             module.glwe_sub_assign(&mut self.data[0], &tmp);
         }
 
@@ -654,20 +675,20 @@ impl BitArray {
         module.glwe_normalize_assign(&mut self.data[0], scratch);
 
         module.glwe_blind_rotation_assign(
-            &mut self.data[0],
-            address,
             true,
             offset,
             module.log_n().min(self.bit_size),
             0,
+            &mut self.data[0],
+            address,
             scratch,
         );
         if self.bit_size > module.log_n() {
-            module.glwe_blind_retrieval_statefull_rev(
-                &mut self.data,
-                address,
+            module.glwe_blind_retrieval_stateful_rev_assign(
                 offset + module.log_n(),
                 self.bit_size - module.log_n(),
+                &mut self.data,
+                address,
                 scratch,
             );
         }
@@ -704,27 +725,35 @@ impl BitArray {
         H: GetAutomorphismKey<BE>,
     {
         if self.bit_size > module.log_n() {
-            module.glwe_blind_retrieval_statefull(
-                &mut self.data,
-                address,
+            module.glwe_blind_retrieval_stateful_assign(
                 offset + module.log_n(),
                 self.bit_size - module.log_n(),
+                &mut self.data,
+                address,
                 scratch,
             );
         }
         module.glwe_blind_rotation_assign(
-            &mut self.data[0],
-            address,
             false,
             offset,
             module.log_n().min(self.bit_size),
             0,
+            &mut self.data[0],
+            address,
             scratch,
         );
 
         {
             let (mut tmp, mut scratch_1) = scratch.borrow().take_glwe_scratch(&self.data[0]);
-            module.glwe_trace(&mut tmp, 0, &self.data[0], keys, &mut scratch_1);
+            module.glwe_trace(
+                &mut tmp,
+                0..module.log_n(),
+                false,
+                true,
+                &self.data[0],
+                keys,
+                &mut scratch_1,
+            );
             module.glwe_sub_assign(&mut self.data[0], &tmp);
         }
 
@@ -732,21 +761,21 @@ impl BitArray {
         module.glwe_normalize_assign(&mut self.data[0], scratch);
 
         module.glwe_blind_rotation_assign(
-            &mut self.data[0],
-            address,
             true,
             offset,
             module.log_n().min(self.bit_size),
             0,
+            &mut self.data[0],
+            address,
             scratch,
         );
 
         if self.bit_size > module.log_n() {
-            module.glwe_blind_retrieval_statefull_rev(
-                &mut self.data,
-                address,
+            module.glwe_blind_retrieval_stateful_rev_assign(
                 offset + module.log_n(),
                 self.bit_size - module.log_n(),
+                &mut self.data,
+                address,
                 scratch,
             );
         }

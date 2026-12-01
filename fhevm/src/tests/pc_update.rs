@@ -2,8 +2,11 @@ use poulpy_bin_fhe::{
     bdd_arithmetic::{FheUint, FheUintPrepared},
     blind_rotation::{BlindRotationAlgo, CGGI},
 };
-use poulpy_cpu_ref::FFT64Ref;
-use poulpy_hal::layouts::{Module, ScratchOwned};
+use poulpy_cpu_portable::FFT64Portable;
+use poulpy_hal::{
+    layouts::{Module, ScratchOwned},
+    AlignedBuf,
+};
 use rand_core::Rng;
 
 use crate::{
@@ -14,7 +17,7 @@ use crate::{
 
 #[test]
 fn test_pc_update_fft64_ref() {
-    test_pc_update::<CGGI, FFT64Ref>()
+    test_pc_update::<CGGI, FFT64Portable>()
 }
 
 fn test_pc_update<BRA: BlindRotationAlgo, BE: PhantomBackend>()
@@ -27,7 +30,7 @@ where
     let mut ctx: TestContext<BRA, BE> = TestContext::new();
     let mut scratch: ScratchOwned<BE> = ScratchOwned::alloc(1 << 24);
 
-    let mut pc: FheUint<Vec<u8>, u32, i64> =
+    let mut pc: FheUint<AlignedBuf, u32, i64> =
         FheUint::alloc_from_infos(ctx.params.module(), &ctx.params.fhe_uint_infos());
 
     let mut rng: poulpy_hal::source::Source = poulpy_hal::source::Source::new([7u8; 32]);
@@ -123,15 +126,15 @@ where
     ]
     .iter()
     .for_each(|pcu| {
-        let rs1_prep: FheUintPrepared<Vec<u8>, u32, BE> =
+        let rs1_prep: FheUintPrepared<AlignedBuf, u32, BE> =
             ctx.encrypt_fhe_uint_prepared(pcu.rs1, &mut scratch.borrow());
-        let rs2_prep: FheUintPrepared<Vec<u8>, u32, BE> =
+        let rs2_prep: FheUintPrepared<AlignedBuf, u32, BE> =
             ctx.encrypt_fhe_uint_prepared(pcu.rs2, &mut scratch.borrow());
-        let imm_prep: FheUintPrepared<Vec<u8>, u32, BE> =
+        let imm_prep: FheUintPrepared<AlignedBuf, u32, BE> =
             ctx.encrypt_fhe_uint_prepared(pcu.imm, &mut scratch.borrow());
-        let pc_prep: FheUintPrepared<Vec<u8>, u32, BE> =
+        let pc_prep: FheUintPrepared<AlignedBuf, u32, BE> =
             ctx.encrypt_fhe_uint_prepared(pcu.pc, &mut scratch.borrow());
-        let pc_id: FheUintPrepared<Vec<u8>, u32, BE> =
+        let pc_id: FheUintPrepared<AlignedBuf, u32, BE> =
             ctx.encrypt_fhe_uint_prepared(pcu.op_type as u32, &mut scratch.borrow());
         update_pc(
             threads,

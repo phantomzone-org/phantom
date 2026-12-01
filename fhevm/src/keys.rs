@@ -1,9 +1,7 @@
 use std::collections::HashMap;
 
 use poulpy_bin_fhe::{
-    bdd_arithmetic::{
-        BDDEncryptionInfos, BDDKey, BDDKeyHelper, BDDKeyInfos, BDDKeyLayout, BDDKeyPrepared,
-    },
+    bdd_arithmetic::{BDDKey, BDDKeyHelper, BDDKeyInfos, BDDKeyLayout, BDDKeyPrepared},
     blind_rotation::BlindRotationAlgo,
     circuit_bootstrapping::{CircuitBootstrappingKeyLayout, CircuitBootstrappingKeyPrepared},
 };
@@ -14,20 +12,31 @@ use poulpy_core::{
         GLWESwitchingKeyPrepared, GLWEToLWEKeyLayout, GLWEToLWEKeyPrepared, GetAutomorphismKey,
         LWEInfos, LWESecretToBackendRef, SetGaloisElement, TorusPrecision,
     },
-    GetDistribution, DEFAULT_BOUND_XE, DEFAULT_SIGMA_XE,
+    GetDistribution,
 };
 use poulpy_hal::{
     api::{ScratchOwnedAlloc, ScratchOwnedBorrow},
-    layouts::{Data, Module, NoiseInfos, ScratchArena, ScratchOwned},
+    layouts::{Data, Module, ScratchArena, ScratchOwned},
     source::Source,
+    AlignedBuf,
 };
 
 #[allow(unused_imports)]
 use crate::backend::prelude::*;
 use crate::{
-    backend::{PhantomBackend, PhantomBootstrapModule},
+    backend::{PhantomBackend, PhantomBootstrapModule, PhantomModule},
     parameters::CryptographicParameters,
 };
+
+/// Galois elements of the RAM automorphism keys: every level of a full trace
+/// over the GLWE ring, as used by the VM's trace and packing operations.
+fn evk_ram_galois_elements<BE: PhantomBackend>(params: &CryptographicParameters<BE>) -> Vec<i64>
+where
+    Module<BE>: PhantomModule<BE>,
+{
+    let module: &Module<BE> = params.module();
+    module.glwe_trace_galois_elements(params.n_glwe(), 0..module.log_n(), false)
+}
 
 /// Struct storing the FHE evaluation keys for the read/write on FHE-RAM.
 pub struct VMKeys<D: Data, BRA: BlindRotationAlgo> {
@@ -58,7 +67,7 @@ impl<D: Data, BRA: BlindRotationAlgo, BE: PhantomBackend> BDDKeyInfos
 
 /// The RAM automorphism keys answer every trace/packing lookup of the VM.
 impl<BRA: BlindRotationAlgo, BE: PhantomBackend> GetAutomorphismKey<BE>
-    for VMKeysPrepared<Vec<u8>, BRA, BE>
+    for VMKeysPrepared<AlignedBuf, BRA, BE>
 {
     fn lookup_automorphism_key(
         &self,
@@ -69,90 +78,90 @@ impl<BRA: BlindRotationAlgo, BE: PhantomBackend> GetAutomorphismKey<BE>
     }
 }
 
-impl<BRA: BlindRotationAlgo, BE: PhantomBackend> BDDKeyHelper<Vec<u8>, BRA, BE>
-    for VMKeysPrepared<Vec<u8>, BRA, BE>
+impl<BRA: BlindRotationAlgo, BE: PhantomBackend> BDDKeyHelper<AlignedBuf, BRA, BE>
+    for VMKeysPrepared<AlignedBuf, BRA, BE>
 {
     fn get_cbt_key(
         &self,
     ) -> (
-        &CircuitBootstrappingKeyPrepared<Vec<u8>, BRA, BE>,
-        Option<&GLWESwitchingKeyPrepared<Vec<u8>, BE>>,
-        &GLWEToLWEKeyPrepared<Vec<u8>, BE>,
+        &CircuitBootstrappingKeyPrepared<AlignedBuf, BRA, BE>,
+        Option<&GLWESwitchingKeyPrepared<AlignedBuf, BE>>,
+        &GLWEToLWEKeyPrepared<AlignedBuf, BE>,
     ) {
         self.bdd_key.get_cbt_key()
     }
 }
 
-impl<BRA: BlindRotationAlgo, BE: PhantomBackend> VMKeysPrepared<Vec<u8>, BRA, BE> {
+impl<BRA: BlindRotationAlgo, BE: PhantomBackend> VMKeysPrepared<AlignedBuf, BRA, BE> {
     pub fn alloc(params: &CryptographicParameters<BE>) -> Self
     where
         Module<BE>: PhantomBootstrapModule<BRA, BE>,
     {
         let module: &Module<BE> = params.module();
-        let gal_els: Vec<i64> = module.glwe_trace_galois_elements();
+        let gal_els: Vec<i64> = evk_ram_galois_elements(params);
         let evk_ram_infos: &GGLWELayout = &params.evk_ram_infos();
         let bdd_infos: &BDDKeyLayout = &params.bdd_key_layout();
 
         Self {
             atk_glwe: HashMap::from_iter(gal_els.iter().map(|gal_el| {
-                let mut key: GLWEAutomorphismKeyPrepared<Vec<u8>, BE> =
+                let mut key: GLWEAutomorphismKeyPrepared<AlignedBuf, BE> =
                     module.glwe_automorphism_key_prepared_alloc_from_infos(evk_ram_infos);
                 key.set_p(*gal_el);
                 (*gal_el, key)
             })),
-            bdd_key: BDDKeyPrepared::alloc_from_infos(module, bdd_infos),
+            bdd_key: module.bdd_key_prepared_alloc_from_infos(bdd_infos),
         }
     }
 
     pub fn prepare(
         &mut self,
         module: &Module<BE>,
-        other: &VMKeys<Vec<u8>, BRA>,
+        other: &VMKeys<AlignedBuf, BRA>,
         scratch: &mut ScratchArena<'_, BE>,
     ) where
         Module<BE>: PhantomBootstrapModule<BRA, BE>,
     {
         for (k, key) in self.atk_glwe.iter_mut() {
-            let other: &GLWEAutomorphismKey<Vec<u8>, i64> = other.evk_ram.get(k).unwrap();
+            let other: &GLWEAutomorphismKey<AlignedBuf, i64> = other.evk_ram.get(k).unwrap();
             module.glwe_automorphism_key_prepare(key, other, scratch);
         }
-        self.bdd_key.prepare(module, &other.bdd_key, scratch);
+        module.bdd_key_prepare(&mut self.bdd_key, &other.bdd_key, scratch);
     }
 }
 
-impl<BRA: BlindRotationAlgo> VMKeys<Vec<u8>, BRA> {
+impl<BRA: BlindRotationAlgo> VMKeys<AlignedBuf, BRA> {
     /// Constructor for EvaluationKeys
     pub fn new(
-        evk_ram: HashMap<i64, GLWEAutomorphismKey<Vec<u8>, i64>>,
-        bdd_key: BDDKey<Vec<u8>, BRA, i64>,
+        evk_ram: HashMap<i64, GLWEAutomorphismKey<AlignedBuf, i64>>,
+        bdd_key: BDDKey<AlignedBuf, BRA, i64>,
     ) -> Self {
         Self { evk_ram, bdd_key }
     }
 
     /// Getter for auto_keys at glwe level
-    pub fn evk_ram(&self) -> &HashMap<i64, GLWEAutomorphismKey<Vec<u8>, i64>> {
+    pub fn evk_ram(&self) -> &HashMap<i64, GLWEAutomorphismKey<AlignedBuf, i64>> {
         &self.evk_ram
     }
 
     /// Mutable getter for auto_keys at glwe level
-    pub fn evk_ram_mut(&mut self) -> &mut HashMap<i64, GLWEAutomorphismKey<Vec<u8>, i64>> {
+    pub fn evk_ram_mut(&mut self) -> &mut HashMap<i64, GLWEAutomorphismKey<AlignedBuf, i64>> {
         &mut self.evk_ram
     }
 
     /// Setter for auto_keys at glwe level
-    pub fn set_evk_ram(&mut self, evk_ram: HashMap<i64, GLWEAutomorphismKey<Vec<u8>, i64>>) {
+    pub fn set_evk_ram(&mut self, evk_ram: HashMap<i64, GLWEAutomorphismKey<AlignedBuf, i64>>) {
         self.evk_ram = evk_ram;
     }
 }
 
-impl<BRA: BlindRotationAlgo> VMKeys<Vec<u8>, BRA> {
+impl<BRA: BlindRotationAlgo> VMKeys<AlignedBuf, BRA> {
     pub fn encrypt_sk<SL, SG, BE: PhantomBackend>(
         params: &CryptographicParameters<BE>,
         sk_lwe: &SL,
         sk_glwe: &SG,
         source_xa: &mut Source,
         source_xe: &mut Source,
-    ) -> VMKeys<Vec<u8>, BRA>
+    ) -> VMKeys<AlignedBuf, BRA>
     where
         SL: LWESecretToBackendRef<BE> + GetDistribution + LWEInfos,
         SG: GLWESecretToBackendRef<BE> + GetDistribution + GLWEInfos,
@@ -170,23 +179,15 @@ impl<BRA: BlindRotationAlgo> VMKeys<Vec<u8>, BRA> {
                 .max(module.bdd_key_encrypt_sk_tmp_bytes(&bdd_layout)),
         );
 
-        let evk_ram_noise: NoiseInfos = NoiseInfos::new(
-            evk_ram_infos.k().as_usize(),
-            DEFAULT_SIGMA_XE,
-            DEFAULT_BOUND_XE,
-        )
-        .expect("default encryption noise parameters are valid");
-
-        let gal_els: Vec<i64> = module.glwe_trace_galois_elements();
-        let evk_ram: HashMap<i64, GLWEAutomorphismKey<Vec<u8>, i64>> =
+        let gal_els: Vec<i64> = evk_ram_galois_elements(params);
+        let evk_ram: HashMap<i64, GLWEAutomorphismKey<AlignedBuf, i64>> =
             HashMap::from_iter(gal_els.iter().map(|gal_el| {
-                let mut key: GLWEAutomorphismKey<Vec<u8>, i64> =
+                let mut key: GLWEAutomorphismKey<AlignedBuf, i64> =
                     module.glwe_automorphism_key_alloc_from_infos(&evk_ram_infos);
                 module.glwe_automorphism_key_encrypt_sk(
                     &mut key,
                     *gal_el,
                     sk_glwe,
-                    &evk_ram_noise,
                     source_xe,
                     source_xa,
                     &mut scratch.borrow(),
@@ -194,15 +195,12 @@ impl<BRA: BlindRotationAlgo> VMKeys<Vec<u8>, BRA> {
                 (*gal_el, key)
             }));
 
-        let bdd_noise: BDDEncryptionInfos = BDDEncryptionInfos::from_default_sigma(&bdd_layout)
-            .expect("default BDD key noise parameters are valid");
-
-        let mut bdd_key: BDDKey<Vec<u8>, BRA, i64> = BDDKey::alloc_from_infos(module, &bdd_layout);
+        let mut bdd_key: BDDKey<AlignedBuf, BRA, i64> =
+            BDDKey::alloc_from_infos(module, &bdd_layout);
         module.bdd_key_encrypt_sk(
             &mut bdd_key,
             sk_lwe,
             sk_glwe,
-            &bdd_noise,
             source_xe,
             source_xa,
             &mut scratch.borrow(),

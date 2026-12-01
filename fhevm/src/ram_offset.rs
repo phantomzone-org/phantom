@@ -3,22 +3,22 @@ use std::marker::PhantomData;
 use poulpy_bin_fhe::bdd_arithmetic::{
     BitSize, FheUint, FheUintPrepared, GetGGSWBit, UnsignedInteger,
 };
-use poulpy_core::{
-    layouts::{prepared::GGSWPrepared, GetAutomorphismKey},
-    ScratchArenaTakeCore,
+use poulpy_core::layouts::{prepared::GGSWPrepared, GetAutomorphismKey};
+use poulpy_hal::{
+    layouts::{Module, ScratchArena},
+    AlignedBuf,
 };
-use poulpy_hal::layouts::{Module, ScratchArena};
 
 #[allow(unused_imports)]
 use crate::backend::prelude::*;
-use crate::backend::{execute_bdd_circuit_parallel, PhantomBackend, PhantomModule};
+use crate::backend::{bdd_circuit_execute_parallel, PhantomBackend, PhantomModule};
 
 pub(crate) fn ram_offset<H, BE: PhantomBackend>(
     threads: usize,
     module: &Module<BE>,
-    res: &mut FheUint<Vec<u8>, u32, i64>,
-    rs1: &FheUintPrepared<Vec<u8>, u32, BE>,
-    imm: &FheUintPrepared<Vec<u8>, u32, BE>,
+    res: &mut FheUint<AlignedBuf, u32, i64>,
+    rs1: &FheUintPrepared<AlignedBuf, u32, BE>,
+    imm: &FheUintPrepared<AlignedBuf, u32, BE>,
     keys: &H,
     scratch: &mut ScratchArena<'_, BE>,
 ) where
@@ -37,7 +37,7 @@ pub(crate) fn ram_offset<H, BE: PhantomBackend>(
         .take_glwe_slice_scratch(u32::BITS as usize, res);
 
     // Evaluates out[i] = circuit[i](a, b)
-    execute_bdd_circuit_parallel(
+    bdd_circuit_execute_parallel(
         threads,
         module,
         &mut out_bits,
@@ -62,7 +62,7 @@ impl<'a, T: UnsignedInteger, BE: PhantomBackend> BitSize for FheUintHelper<'a, T
 }
 
 impl<'a, T: UnsignedInteger, BE: PhantomBackend> GetGGSWBit<BE> for FheUintHelper<'a, T, BE> {
-    fn get_bit(&self, bit: usize) -> &GGSWPrepared<Vec<u8>, BE> {
+    fn get_bit(&self, bit: usize) -> &GGSWPrepared<AlignedBuf, BE> {
         const OFFSETS: [usize; 2] = [
             0,  // rs1
             32, // imm

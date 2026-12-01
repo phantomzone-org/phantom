@@ -2,8 +2,11 @@ use poulpy_bin_fhe::{
     bdd_arithmetic::FheUint,
     blind_rotation::{BlindRotationAlgo, CGGI},
 };
-use poulpy_cpu_ref::FFT64Ref;
-use poulpy_hal::layouts::{Module, ScratchOwned};
+use poulpy_cpu_portable::FFT64Portable;
+use poulpy_hal::{
+    layouts::{Module, ScratchOwned},
+    AlignedBuf,
+};
 use rand_core::Rng;
 
 use crate::{
@@ -15,7 +18,7 @@ use crate::{
 
 #[test]
 fn test_interpreter_init_one_instruction_fft64_ref() {
-    test_interpreter_init_one_instruction::<CGGI, FFT64Ref>()
+    test_interpreter_init_one_instruction::<CGGI, FFT64Portable>()
 }
 
 pub fn test_interpreter_init_one_instruction<BRA: BlindRotationAlgo, BE: PhantomBackend>()
@@ -69,7 +72,7 @@ where
         &mut this_cycle_measurement,
     );
 
-    let dec = |ct: &FheUint<Vec<u8>, u32, i64>, scratch: &mut ScratchOwned<BE>| -> u32 {
+    let dec = |ct: &FheUint<AlignedBuf, u32, i64>, scratch: &mut ScratchOwned<BE>| -> u32 {
         ct.decrypt(
             ctx.params.module(),
             &ctx.sk_glwe_prepared,
@@ -105,7 +108,7 @@ where
 
 #[test]
 fn test_interpreter_init_one_op_fft64_ref() {
-    test_interpreter_init_one_op::<CGGI, FFT64Ref>()
+    test_interpreter_init_one_op::<CGGI, FFT64Portable>()
 }
 
 pub fn test_interpreter_init_one_op<BRA: BlindRotationAlgo, BE: PhantomBackend>()
@@ -150,7 +153,7 @@ where
         ctx.encrypt_fhe_uint_prepared(pc_value, &mut scratch.borrow());
     interpreter.ram_val_fhe_uint = ctx.encrypt_fhe_uint(ram_value, &mut scratch.borrow());
 
-    let mut res: FheUint<Vec<u8>, u32, i64> =
+    let mut res: FheUint<AlignedBuf, u32, i64> =
         FheUint::alloc_from_infos(ctx.params.module(), &ctx.params.fhe_uint_infos());
 
     for op in RD_UPDATE_RV32I_OP_LIST {
@@ -190,7 +193,7 @@ where
 
 #[test]
 fn test_interpreter_init_many_instructions_fft64_ref() {
-    test_interpreter_init_many_instructions::<CGGI, FFT64Ref>()
+    test_interpreter_init_many_instructions::<CGGI, FFT64Portable>()
 }
 
 fn test_interpreter_init_many_instructions<BRA: BlindRotationAlgo, BE: PhantomBackend>()
@@ -248,7 +251,7 @@ where
             &mut this_cycle_measurement,
         );
 
-        let dec = |ct: &FheUint<Vec<u8>, u32, i64>, scratch: &mut ScratchOwned<BE>| -> u32 {
+        let dec = |ct: &FheUint<AlignedBuf, u32, i64>, scratch: &mut ScratchOwned<BE>| -> u32 {
             ct.decrypt(
                 ctx.params.module(),
                 &ctx.sk_glwe_prepared,
@@ -276,7 +279,7 @@ where
 
 #[test]
 fn test_interpreter_cycle_single_instruction_noop_fft64_ref() {
-    test_interpreter_cycle_single_instruction_noop::<CGGI, FFT64Ref>();
+    test_interpreter_cycle_single_instruction_noop::<CGGI, FFT64Portable>();
 }
 
 fn test_interpreter_cycle_single_instruction_noop<BRA: BlindRotationAlgo, BE: PhantomBackend>()

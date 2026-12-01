@@ -3,11 +3,14 @@
 use std::time::Instant;
 
 use poulpy_bin_fhe::{
-    bdd_arithmetic::{Add, FheUint, FheUintPrepared},
+    bdd_arithmetic::{FheUint, FheUintAdd, FheUintPrepared},
     blind_rotation::{BlindRotationAlgo, CGGI},
 };
 use poulpy_cpu_avx::FFT64Avx;
-use poulpy_hal::layouts::{Module, ScratchOwned};
+use poulpy_hal::{
+    layouts::{Module, ScratchOwned},
+    AlignedBuf,
+};
 
 use crate::{
     backend::{prelude::*, PhantomBackend, PhantomBootstrapModule},
@@ -28,21 +31,21 @@ where
 {
     let mut ctx: TestContext<BRA, BE> = TestContext::new();
     let mut scratch: ScratchOwned<BE> = ScratchOwned::alloc(1 << 28);
-    let a: FheUint<Vec<u8>, u32, i64> = ctx.encrypt_fhe_uint(12345, &mut scratch.borrow());
-    let b: FheUint<Vec<u8>, u32, i64> = ctx.encrypt_fhe_uint(67890, &mut scratch.borrow());
+    let a: FheUint<AlignedBuf, u32, i64> = ctx.encrypt_fhe_uint(12345, &mut scratch.borrow());
+    let b: FheUint<AlignedBuf, u32, i64> = ctx.encrypt_fhe_uint(67890, &mut scratch.borrow());
     let module = ctx.params.module();
-    let mut a_prep: FheUintPrepared<Vec<u8>, u32, BE> =
+    let mut a_prep: FheUintPrepared<AlignedBuf, u32, BE> =
         FheUintPrepared::alloc_from_infos(module, &ctx.params.fhe_uint_prepared_infos());
-    let mut b_prep: FheUintPrepared<Vec<u8>, u32, BE> =
+    let mut b_prep: FheUintPrepared<AlignedBuf, u32, BE> =
         FheUintPrepared::alloc_from_infos(module, &ctx.params.fhe_uint_prepared_infos());
-    let mut res: FheUint<Vec<u8>, u32, i64> =
+    let mut res: FheUint<AlignedBuf, u32, i64> =
         FheUint::alloc_from_infos(module, &ctx.params.fhe_uint_infos());
 
     for &threads in &[1usize, 16] {
         let t = Instant::now();
         a_prep.prepare_custom_multi_thread(
-            threads,
             module,
+            threads,
             &a,
             0,
             32,
@@ -70,8 +73,8 @@ where
 
         let t = Instant::now();
         res.add_multi_thread(
-            threads,
             module,
+            threads,
             &a_prep,
             &b_prep,
             &ctx.keys_prepared,

@@ -1,5 +1,5 @@
 use poulpy_bin_fhe::blind_rotation::{BlindRotationAlgo, CGGI};
-use poulpy_cpu_ref::FFT64Ref;
+use poulpy_cpu_portable::FFT64Portable;
 use poulpy_hal::layouts::{Module, ScratchOwned};
 
 use crate::{
@@ -11,7 +11,7 @@ use crate::{
 
 #[test]
 fn test_interpreter_cycles_fft64_ref() {
-    test_interpreter_cycles::<CGGI, FFT64Ref>()
+    test_interpreter_cycles::<CGGI, FFT64Portable>()
 }
 
 fn test_interpreter_cycles<BRA: BlindRotationAlgo, BE: PhantomBackend>()
@@ -83,7 +83,7 @@ where
 
 #[test]
 fn test_interpreter_cycles_noise_progression_fft64_ref() {
-    test_interpreter_cycles_noise_progression::<CGGI, FFT64Ref>()
+    test_interpreter_cycles_noise_progression::<CGGI, FFT64Portable>()
 }
 
 fn test_interpreter_cycles_noise_progression<BRA: BlindRotationAlgo, BE: PhantomBackend>()

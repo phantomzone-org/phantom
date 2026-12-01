@@ -3,9 +3,8 @@ use poulpy_bin_fhe::{
     circuit_bootstrapping::CircuitBootstrappingKeyLayout,
 };
 use poulpy_core::layouts::{
-    Base2K, Degree, Dnum, Dsize, GGLWELayout, GGLWEToGGSWKeyLayout, GGSWLayout,
-    GLWEAutomorphismKeyLayout, GLWELayout, GLWESwitchingKeyLayout, GLWEToLWEKeyLayout, Rank,
-    TorusPrecision,
+    Base2K, Degree, Dnum, GGLWELayout, GGLWEToGGSWKeyLayout, GGSWLayout, GLWEAutomorphismKeyLayout,
+    GLWELayout, GLWESwitchingKeyLayout, GLWEToLWEKeyLayout, Rank, TorusPrecision,
 };
 use poulpy_hal::{
     api::ModuleNew,
@@ -63,19 +62,22 @@ const K_GLWE_TO_GLWE_KSK: u32 = 27;
 const K_GLWE_TO_LWE_KSK: u32 = 16;
 
 /// Auxiliary guard precision of a gadget key (GGSW / GGLWE) of total precision
-/// `k` whose `dnum` digits of `dsize` limbs each cover `dnum * dsize * base2k`
-/// bits.
+/// `k` whose `dnum` digits of `k_digit` bits each cover `dnum * k_digit` bits.
 ///
-/// Since `poulpy` 0.8 a gadget key is parameterized by `(dnum, dsize, k_aux)`
-/// with `k = dnum * dsize * base2k + k_aux` and the invariant
-/// `k_aux >= dsize * base2k`: the guard must hold at least one full digit.
-/// Keys whose former `k` left less than that below the gadget region are
-/// widened to the minimum guard (which does not change the number of digits
-/// used by the decomposition, only the precision of the key material).
-fn key_aux(k: TorusPrecision, base2k: Base2K, dnum: Dnum, dsize: Dsize) -> TorusPrecision {
-    let digits: u32 = dnum.0 * dsize.0 * base2k.0;
-    let min_aux: u32 = dsize.0 * base2k.0;
-    TorusPrecision(k.0.saturating_sub(digits).max(min_aux))
+/// A gadget key is parameterized by `(dnum, k_digit, k_aux)` with
+/// `k = dnum * k_digit + k_aux` and the invariant `k_aux >= k_digit`: the guard
+/// must hold at least one full digit. Keys whose former `k` left less than that
+/// below the gadget region are widened to the minimum guard (which does not
+/// change the number of digits used by the decomposition, only the precision
+/// of the key material).
+fn key_aux(k: TorusPrecision, dnum: Dnum, k_digit: TorusPrecision) -> TorusPrecision {
+    let digits: u32 = dnum.0 * k_digit.0;
+    TorusPrecision(k.0.saturating_sub(digits).max(k_digit.0))
+}
+
+/// Digit width of a gadget key that decomposes one `base2k` limb per digit.
+fn limb_digit(base2k: Base2K) -> TorusPrecision {
+    TorusPrecision(base2k.0)
 }
 
 pub struct CryptographicParameters<B: Backend> {
@@ -165,14 +167,14 @@ impl<B: Backend> CryptographicParameters<B> {
     pub fn fhe_uint_prepared_infos(&self) -> GGSWLayout {
         let base2k: Base2K = self.base2k_fhe_uint();
         let dnum: Dnum = self.k_fhe_uint().div_ceil(base2k).into();
-        let dsize: Dsize = Dsize(1);
+        let k_digit: TorusPrecision = limb_digit(base2k);
         GGSWLayout {
             n: self.n_glwe(),
             base2k,
-            k_aux: key_aux(self.k_fhe_uint_prepared(), base2k, dnum, dsize),
+            k_aux: key_aux(self.k_fhe_uint_prepared(), dnum, k_digit),
             rank: self.rank(),
             dnum,
-            dsize,
+            k_digit,
         }
     }
 
@@ -197,15 +199,16 @@ impl<B: Backend> CryptographicParameters<B> {
     pub fn evk_ram_infos(&self) -> GGLWELayout {
         let base2k: Base2K = self.base2k_fhe_uint();
         let dnum: Dnum = self.k_ram().div_ceil(base2k).into();
-        let dsize: Dsize = Dsize(1);
+        let k_digit: TorusPrecision = limb_digit(base2k);
         GGLWELayout {
             n: self.n_glwe(),
             base2k,
-            k_aux: key_aux(self.k_evk_ram(), base2k, dnum, dsize),
+            k_aux: key_aux(self.k_evk_ram(), dnum, k_digit),
             rank_in: self.rank(),
             rank_out: self.rank(),
             dnum,
-            dsize,
+            k_digit,
+            k_offset: TorusPrecision(0),
             stride: 1,
         }
     }
@@ -297,7 +300,6 @@ impl<B: Backend> CryptographicParameters<B> {
 
 impl<B: Backend> CryptographicParameters<B> {
     pub fn cbt_key_layout(&self) -> CircuitBootstrappingKeyLayout {
-        let dsize: Dsize = Dsize(1);
         let dnum_brk: Dnum = self
             .k_fhe_uint_prepared()
             .div_ceil(self.base2k_cbt_brk())
@@ -316,44 +318,40 @@ impl<B: Backend> CryptographicParameters<B> {
                 n_lwe: self.n_lwe(),
                 base2k: self.base2k_cbt_brk(),
                 dnum: dnum_brk,
-                k_aux: key_aux(self.k_pbs(), self.base2k_cbt_brk(), dnum_brk, dsize),
+                k_aux: key_aux(self.k_pbs(), dnum_brk, limb_digit(self.base2k_cbt_brk())),
                 rank: self.rank(),
             },
             atk_layout: GLWEAutomorphismKeyLayout {
                 n: self.n_glwe(),
                 base2k: self.base2k_cbt_atk(),
                 dnum: dnum_atk,
-                k_aux: key_aux(self.k_pbs(), self.base2k_cbt_atk(), dnum_atk, dsize),
+                k_aux: key_aux(self.k_pbs(), dnum_atk, limb_digit(self.base2k_cbt_atk())),
                 rank: self.rank(),
-                dsize,
+                k_digit: limb_digit(self.base2k_cbt_atk()),
             },
             tsk_layout: GGLWEToGGSWKeyLayout {
                 n: self.n_glwe(),
                 base2k: self.base2k_cbt_tsk(),
                 dnum: dnum_tsk,
-                k_aux: key_aux(self.k_pbs(), self.base2k_cbt_tsk(), dnum_tsk, dsize),
+                k_aux: key_aux(self.k_pbs(), dnum_tsk, limb_digit(self.base2k_cbt_tsk())),
                 rank: self.rank(),
-                dsize,
+                k_digit: limb_digit(self.base2k_cbt_tsk()),
             },
         }
     }
 
     pub fn glwe_to_glwe_key_layout(&self) -> GLWESwitchingKeyLayout {
         let dnum: Dnum = Dnum(2);
-        let dsize: Dsize = Dsize(1);
+        let k_digit: TorusPrecision = limb_digit(self.base2k_glwe_to_glwe_ksk());
         GLWESwitchingKeyLayout {
             n: self.n_glwe(),
             base2k: self.base2k_glwe_to_glwe_ksk(),
             dnum,
-            k_aux: key_aux(
-                self.k_glwe_to_glwe_ksk(),
-                self.base2k_glwe_to_glwe_ksk(),
-                dnum,
-                dsize,
-            ),
+            k_aux: key_aux(self.k_glwe_to_glwe_ksk(), dnum, k_digit),
             rank_in: self.rank(),
             rank_out: Rank(1),
-            dsize,
+            k_digit,
+            k_offset: TorusPrecision(0),
         }
     }
 
@@ -365,9 +363,8 @@ impl<B: Backend> CryptographicParameters<B> {
             dnum,
             k_aux: key_aux(
                 self.k_glwe_to_lwe_ksk(),
-                self.base2k_glwe_to_lwe_ksk(),
                 dnum,
-                Dsize(1),
+                limb_digit(self.base2k_glwe_to_lwe_ksk()),
             ),
             rank_in: Rank(1),
         }

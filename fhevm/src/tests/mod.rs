@@ -8,12 +8,13 @@ mod timing;
 use poulpy_bin_fhe::blind_rotation::BlindRotationAlgo;
 use poulpy_core::layouts::{GLWESecret, GLWESecretPrepared, LWESecret};
 use poulpy_hal::{
-    layouts::{Module, NoiseInfos, ScratchArena, ScratchOwned},
+    layouts::{Module, ScratchArena, ScratchOwned},
     source::Source,
+    AlignedBuf,
 };
 
 use crate::{
-    backend::{default_noise_infos, prelude::*, PhantomBackend, PhantomBootstrapModule},
+    backend::{prelude::*, PhantomBackend, PhantomBootstrapModule},
     keys::{VMKeys, VMKeysPrepared},
     parameters::CryptographicParameters,
 };
@@ -21,15 +22,10 @@ use crate::{
 /// Parameters, secret keys and prepared evaluation keys shared by the tests.
 pub(crate) struct TestContext<BRA: BlindRotationAlgo, BE: PhantomBackend> {
     pub(crate) params: CryptographicParameters<BE>,
-    pub(crate) sk_glwe_prepared: GLWESecretPrepared<Vec<u8>, BE>,
-    pub(crate) keys_prepared: VMKeysPrepared<Vec<u8>, BRA, BE>,
+    pub(crate) sk_glwe_prepared: GLWESecretPrepared<AlignedBuf, BE>,
+    pub(crate) keys_prepared: VMKeysPrepared<AlignedBuf, BRA, BE>,
     pub(crate) source_xa: Source,
     pub(crate) source_xe: Source,
-    /// Encryption noise of a `FheUint` at the VM's `fhe_uint_infos`.
-    pub(crate) fhe_uint_noise: NoiseInfos,
-    /// Encryption noise of a `FheUintPrepared` at the VM's
-    /// `fhe_uint_prepared_infos` (the GGSW's own precision, not the GLWE's).
-    pub(crate) fhe_uint_prepared_noise: NoiseInfos,
 }
 
 impl<BRA: BlindRotationAlgo, BE: PhantomBackend> TestContext<BRA, BE>
@@ -47,36 +43,32 @@ where
         let (sk_glwe, sk_lwe, sk_glwe_prepared) = {
             let module: &Module<BE> = params.module();
 
-            let mut sk_glwe: GLWESecret<Vec<u8>, i64> = module.glwe_secret_alloc(params.rank());
+            let mut sk_glwe: GLWESecret<AlignedBuf, i64> = module.glwe_secret_alloc(params.rank());
             module.glwe_secret_fill_ternary_prob(&mut sk_glwe, 0.5, &mut source_xs);
 
-            let mut sk_lwe: LWESecret<Vec<u8>, i64> = module.lwe_secret_alloc(params.n_lwe());
+            let mut sk_lwe: LWESecret<AlignedBuf, i64> = module.lwe_secret_alloc(params.n_lwe());
             module.lwe_secret_fill_binary_block(
                 &mut sk_lwe,
                 params.lwe_block_size(),
                 &mut source_xs,
             );
 
-            let mut sk_glwe_prepared: GLWESecretPrepared<Vec<u8>, BE> =
+            let mut sk_glwe_prepared: GLWESecretPrepared<AlignedBuf, BE> =
                 module.glwe_secret_prepared_alloc(params.rank());
             module.glwe_secret_prepare(&mut sk_glwe_prepared, &sk_glwe);
             (sk_glwe, sk_lwe, sk_glwe_prepared)
         };
 
-        let keys: VMKeys<Vec<u8>, BRA> =
+        let keys: VMKeys<AlignedBuf, BRA> =
             VMKeys::encrypt_sk(&params, &sk_lwe, &sk_glwe, &mut source_xa, &mut source_xe);
 
-        let keys_prepared: VMKeysPrepared<Vec<u8>, BRA, BE> = {
+        let keys_prepared: VMKeysPrepared<AlignedBuf, BRA, BE> = {
             let mut scratch: ScratchOwned<BE> = ScratchOwned::alloc(1 << 24);
-            let mut keys_prepared: VMKeysPrepared<Vec<u8>, BRA, BE> =
+            let mut keys_prepared: VMKeysPrepared<AlignedBuf, BRA, BE> =
                 VMKeysPrepared::alloc(&params);
             keys_prepared.prepare(params.module(), &keys, &mut scratch.borrow());
             keys_prepared
         };
-
-        let fhe_uint_noise: NoiseInfos = default_noise_infos(&params.fhe_uint_infos());
-        let fhe_uint_prepared_noise: NoiseInfos =
-            default_noise_infos(&params.fhe_uint_prepared_infos());
 
         Self {
             params,
@@ -84,8 +76,6 @@ where
             keys_prepared,
             source_xa,
             source_xe,
-            fhe_uint_noise,
-            fhe_uint_prepared_noise,
         }
     }
 
@@ -94,7 +84,7 @@ where
         &mut self,
         value: u32,
         scratch: &mut ScratchArena<'_, BE>,
-    ) -> poulpy_bin_fhe::bdd_arithmetic::FheUint<Vec<u8>, u32, i64> {
+    ) -> poulpy_bin_fhe::bdd_arithmetic::FheUint<AlignedBuf, u32, i64> {
         let mut ct = poulpy_bin_fhe::bdd_arithmetic::FheUint::alloc_from_infos(
             self.params.module(),
             &self.params.fhe_uint_infos(),
@@ -103,7 +93,6 @@ where
             self.params.module(),
             value,
             &self.sk_glwe_prepared,
-            &self.fhe_uint_noise,
             &mut self.source_xe,
             &mut self.source_xa,
             scratch,
@@ -116,7 +105,7 @@ where
         &mut self,
         value: u32,
         scratch: &mut ScratchArena<'_, BE>,
-    ) -> poulpy_bin_fhe::bdd_arithmetic::FheUintPrepared<Vec<u8>, u32, BE> {
+    ) -> poulpy_bin_fhe::bdd_arithmetic::FheUintPrepared<AlignedBuf, u32, BE> {
         let mut ct = poulpy_bin_fhe::bdd_arithmetic::FheUintPrepared::alloc_from_infos(
             self.params.module(),
             &self.params.fhe_uint_prepared_infos(),
@@ -125,7 +114,6 @@ where
             self.params.module(),
             value,
             &self.sk_glwe_prepared,
-            &self.fhe_uint_prepared_noise,
             &mut self.source_xe,
             &mut self.source_xa,
             scratch,

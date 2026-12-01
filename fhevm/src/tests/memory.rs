@@ -5,8 +5,8 @@ use poulpy_bin_fhe::{
     blind_rotation::CGGI,
 };
 use poulpy_core::layouts::GLWELayout;
-use poulpy_cpu_ref::FFT64Ref;
-use poulpy_hal::{layouts::ScratchOwned, source::Source};
+use poulpy_cpu_portable::FFT64Portable;
+use poulpy_hal::{layouts::ScratchOwned, source::Source, AlignedBuf};
 use rand_core::Rng;
 
 use crate::{backend::prelude::*, memory::Memory, tests::TestContext};
@@ -17,8 +17,8 @@ fn test_fhe_ram() {
 
     let threads = 1;
 
-    let mut ctx: TestContext<CGGI, FFT64Ref> = TestContext::new();
-    let mut scratch: ScratchOwned<FFT64Ref> = ScratchOwned::alloc(1 << 24);
+    let mut ctx: TestContext<CGGI, FFT64Portable> = TestContext::new();
+    let mut scratch: ScratchOwned<FFT64Portable> = ScratchOwned::alloc(1 << 24);
 
     let fhe_uint_infos: GLWELayout = ctx.params.fhe_uint_infos();
 
@@ -59,12 +59,12 @@ fn test_fhe_ram() {
     let idx: u32 = 512;
 
     // Encrypts the index
-    let addr: FheUintPrepared<Vec<u8>, u32, FFT64Ref> =
+    let addr: FheUintPrepared<AlignedBuf, u32, FFT64Portable> =
         ctx.encrypt_fhe_uint_prepared(idx, &mut scratch.borrow());
 
     // Reads from the FHE-RAM
     let start: Instant = Instant::now();
-    let mut res: FheUint<Vec<u8>, u32, i64> =
+    let mut res: FheUint<AlignedBuf, u32, i64> =
         FheUint::alloc_from_infos(ctx.params.module(), &fhe_uint_infos);
     ram.read_stateless(
         threads,
@@ -88,7 +88,7 @@ fn test_fhe_ram() {
         )
     );
     let noise = res
-        .noise(
+        .noise_stats(
             ctx.params.module(),
             data[idx as usize],
             &ctx.sk_glwe_prepared,
@@ -125,7 +125,7 @@ fn test_fhe_ram() {
         )
     );
     let noise = res
-        .noise(
+        .noise_stats(
             ctx.params.module(),
             data[idx as usize],
             &ctx.sk_glwe_prepared,
@@ -139,7 +139,8 @@ fn test_fhe_ram() {
     let value: u32 = source.next_u32() & mask;
 
     // Encryptes value to write on the FHE-RAM
-    let ct_write: FheUint<Vec<u8>, u32, i64> = ctx.encrypt_fhe_uint(value, &mut scratch.borrow());
+    let ct_write: FheUint<AlignedBuf, u32, i64> =
+        ctx.encrypt_fhe_uint(value, &mut scratch.borrow());
 
     // Updates plaintext ram
     data[idx as usize] = value;
@@ -179,7 +180,7 @@ fn test_fhe_ram() {
         )
     );
     let noise = res
-        .noise(
+        .noise_stats(
             ctx.params.module(),
             data[idx as usize],
             &ctx.sk_glwe_prepared,

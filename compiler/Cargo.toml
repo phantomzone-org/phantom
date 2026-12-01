@@ -8,7 +8,7 @@ elf = "0.8.0"
 poulpy-hal = {workspace = true}
 poulpy-core = {workspace = true}
 poulpy-cpu-avx = {workspace = true}
-poulpy-cpu-ref = {workspace = true}
+poulpy-cpu-portable = {workspace = true}
 poulpy-bin-fhe = {workspace = true}
 fhevm = { path = "../fhevm"}
 itertools = "0.14.0"

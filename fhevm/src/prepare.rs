@@ -8,8 +8,10 @@ use poulpy_core::layouts::{
     prepared::GGLWEPreparedToBackendRef, GGSWInfos, GGSWLayout, GGSWPreparedViewMut, LWEInfos,
     LWELayout,
 };
-use poulpy_core::ScratchArenaTakeCore;
-use poulpy_hal::layouts::{Module, ScratchArena};
+use poulpy_hal::{
+    layouts::{Module, ScratchArena},
+    AlignedBuf,
+};
 
 #[allow(unused_imports)]
 use crate::backend::prelude::*;
@@ -23,13 +25,13 @@ pub trait PrepareMultiple<BE: PhantomBackend, BRA: BlindRotationAlgo> {
     fn prepare_multiple_fheuint<K, T: UnsignedInteger>(
         &self,
         threads: usize,
-        res: &mut Vec<&mut FheUintPrepared<Vec<u8>, T, BE>>,
-        bits: Vec<&FheUint<Vec<u8>, T, i64>>,
+        res: &mut Vec<&mut FheUintPrepared<AlignedBuf, T, BE>>,
+        bits: Vec<&FheUint<AlignedBuf, T, i64>>,
         bit_count: Vec<usize>,
         key: &K,
         scratch: &mut ScratchArena<'_, BE>,
     ) where
-        K: BDDKeyHelper<Vec<u8>, BRA, BE> + BDDKeyInfos + Sync;
+        K: BDDKeyHelper<AlignedBuf, BRA, BE> + BDDKeyInfos + Sync;
 }
 
 impl<BE: PhantomBackend, BRA: BlindRotationAlgo> PrepareMultiple<BE, BRA> for Module<BE>
@@ -40,13 +42,13 @@ where
     fn prepare_multiple_fheuint<K, T: UnsignedInteger>(
         &self,
         threads: usize,
-        res: &mut Vec<&mut FheUintPrepared<Vec<u8>, T, BE>>,
-        bits: Vec<&FheUint<Vec<u8>, T, i64>>,
+        res: &mut Vec<&mut FheUintPrepared<AlignedBuf, T, BE>>,
+        bits: Vec<&FheUint<AlignedBuf, T, i64>>,
         bit_counts: Vec<usize>,
         key: &K,
         scratch: &mut ScratchArena<'_, BE>,
     ) where
-        K: BDDKeyHelper<Vec<u8>, BRA, BE> + BDDKeyInfos + Sync,
+        K: BDDKeyHelper<AlignedBuf, BRA, BE> + BDDKeyInfos + Sync,
     {
         assert_eq!(res.len(), bits.len());
         assert_eq!(res.len(), bit_counts.len());
@@ -56,7 +58,7 @@ where
         // Bits beyond the requested count are zeroed.
         for (dst, &count) in res.iter_mut().zip(bit_counts.iter()) {
             for i in count..T::BITS as usize {
-                self.ggsw_zero(&mut GGSWPreparedViewMut::from_inner(dst.get_bit(i)));
+                self.ggsw_prepared_zero(&mut GGSWPreparedViewMut::from_inner(dst.get_bit(i)));
             }
         }
 
@@ -90,7 +92,7 @@ where
             .map(GGSWPreparedViewMut::from_inner)
             .collect();
 
-        let bits: &[&FheUint<Vec<u8>, T, i64>] = &bits;
+        let bits: &[&FheUint<AlignedBuf, T, i64>] = &bits;
         let bit_counts_running_sums: &[usize] = &bit_counts_running_sums;
 
         for_each_with_scratch(
@@ -120,10 +122,10 @@ where
 
                 cbt.execute_to_constant(
                     self,
+                    1,
+                    1,
                     &mut tmp_ggsw.to_backend_mut(),
                     &tmp_lwe,
-                    1,
-                    1,
                     &mut scratch_2,
                 );
                 self.ggsw_prepare(dst, &tmp_ggsw, &mut scratch_2);

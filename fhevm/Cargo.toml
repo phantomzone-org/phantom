@@ -8,7 +8,7 @@ itertools = "0.14.0"
 poulpy-hal = {workspace = true}
 poulpy-core = {workspace = true}
 poulpy-cpu-avx = {workspace = true}
-poulpy-cpu-ref = {workspace = true}
+poulpy-cpu-portable = {workspace = true}
 poulpy-bin-fhe = {workspace = true}
 rand_core = "0.10.1"
 strum = "0.27.2"

@@ -72,7 +72,7 @@ RUSTFLAGS="-C target-feature=+avx2,+fma" PHANTOM_THREADS=[# of threads] cargo be
 |---|---|---|
 | `fft64-avx` (default with AVX2/FMA) | `FFT64Avx` | Phantom's own loops on `std` threads; poulpy's operations serial |
 | `fft64-avx-rayon` | `FFT64AvxRayon` | every loop, Phantom's and poulpy's, on a rayon pool of `PHANTOM_THREADS` threads |
-| `fft64-ref` (default otherwise) | `FFT64Ref` | as `fft64-avx`, portable |
+| `fft64-ref` (default otherwise) | `FFT64Portable` | as `fft64-avx`, portable |
 
 At Phantom's ring size (N = 1024) the rayon backend is much slower than `fft64-avx` with
 Phantom's own threads (measured on the template program with poulpy 0.8.3: 12 s versus

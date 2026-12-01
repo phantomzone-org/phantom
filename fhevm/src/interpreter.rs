@@ -18,10 +18,11 @@ use crate::{
 use poulpy_hal::{
     layouts::{Module, ScratchArena},
     source::Source,
+    AlignedBuf,
 };
 
 use poulpy_bin_fhe::{
-    bdd_arithmetic::{BDDKeyHelper, BDDKeyInfos, FheUint, FheUintPrepared, Identity},
+    bdd_arithmetic::{BDDKeyHelper, BDDKeyInfos, FheUint, FheUintIdentity, FheUintPrepared},
     blind_rotation::BlindRotationAlgo,
 };
 use poulpy_core::layouts::{
@@ -65,44 +66,44 @@ pub struct Interpreter<BE: PhantomBackend> {
     pub(crate) ram_bit_size: usize, // log2(#items)
     pub(crate) ram_size: usize,
     pub(crate) ram: Memory,
-    pub(crate) ram_addr_fhe_uint: FheUint<Vec<u8>, u32, i64>,
-    pub(crate) ram_val_fhe_uint: FheUint<Vec<u8>, u32, i64>,
-    pub(crate) ram_addr_fhe_uint_prepared: FheUintPrepared<Vec<u8>, u32, BE>,
-    pub(crate) ram_val_fhe_uint_prepared: FheUintPrepared<Vec<u8>, u32, BE>,
+    pub(crate) ram_addr_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) ram_val_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) ram_addr_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
+    pub(crate) ram_val_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
 
     // PC
-    pub(crate) pc_fhe_uint: FheUint<Vec<u8>, u32, i64>,
-    pub(crate) pc_fhe_uint_prepared: FheUintPrepared<Vec<u8>, u32, BE>,
+    pub(crate) pc_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) pc_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
 
     // RS1
-    pub(crate) rs1_addr_fhe_uint: FheUint<Vec<u8>, u32, i64>,
-    pub(crate) rs1_addr_fhe_uint_prepared: FheUintPrepared<Vec<u8>, u32, BE>,
-    pub(crate) rs1_val_fhe_uint: FheUint<Vec<u8>, u32, i64>,
-    pub(crate) rs1_val_fhe_uint_prepared: FheUintPrepared<Vec<u8>, u32, BE>,
+    pub(crate) rs1_addr_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) rs1_addr_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
+    pub(crate) rs1_val_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) rs1_val_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
 
     // RS2
-    pub(crate) rs2_addr_fhe_uint: FheUint<Vec<u8>, u32, i64>,
-    pub(crate) rs2_addr_fhe_uint_prepared: FheUintPrepared<Vec<u8>, u32, BE>,
-    pub(crate) rs2_val_fhe_uint: FheUint<Vec<u8>, u32, i64>,
-    pub(crate) rs2_val_fhe_uint_prepared: FheUintPrepared<Vec<u8>, u32, BE>,
+    pub(crate) rs2_addr_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) rs2_addr_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
+    pub(crate) rs2_val_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) rs2_val_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
 
     // IMM
-    pub(crate) imm_val_fhe_uint: FheUint<Vec<u8>, u32, i64>,
-    pub(crate) imm_val_fhe_uint_prepared: FheUintPrepared<Vec<u8>, u32, BE>,
+    pub(crate) imm_val_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) imm_val_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
 
     // RD
-    pub(crate) rd_addr_fhe_uint: FheUint<Vec<u8>, u32, i64>,
-    pub(crate) rd_addr_fhe_uint_prepared: FheUintPrepared<Vec<u8>, u32, BE>,
-    pub(crate) rd_val_fhe_uint: FheUint<Vec<u8>, u32, i64>,
-    pub(crate) rd_val_fhe_uint_prepared: FheUintPrepared<Vec<u8>, u32, BE>,
+    pub(crate) rd_addr_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) rd_addr_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
+    pub(crate) rd_val_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) rd_val_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
 
     // OP ID GLWE
-    pub(crate) rdu_val_fhe_uint: FheUint<Vec<u8>, u32, i64>,
-    pub(crate) rdu_val_fhe_uint_prepared: FheUintPrepared<Vec<u8>, u32, BE>,
-    pub(crate) mu_val_fhe_uint: FheUint<Vec<u8>, u32, i64>,
-    pub(crate) mu_val_fhe_uint_prepared: FheUintPrepared<Vec<u8>, u32, BE>,
-    pub(crate) pcu_val_fhe_uint: FheUint<Vec<u8>, u32, i64>,
-    pub(crate) pcu_val_fhe_uint_prepared: FheUintPrepared<Vec<u8>, u32, BE>,
+    pub(crate) rdu_val_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) rdu_val_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
+    pub(crate) mu_val_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) mu_val_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
+    pub(crate) pcu_val_fhe_uint: FheUint<AlignedBuf, u32, i64>,
+    pub(crate) pcu_val_fhe_uint_prepared: FheUintPrepared<AlignedBuf, u32, BE>,
 }
 
 impl<BE: PhantomBackend> Interpreter<BE> {
@@ -416,12 +417,12 @@ impl<BE: PhantomBackend> Interpreter<BE> {
     ) where
         BRA: BlindRotationAlgo,
         Module<BE>: PhantomBootstrapModule<BRA, BE>,
-        H: Sync + BDDKeyHelper<Vec<u8>, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
+        H: Sync + BDDKeyHelper<AlignedBuf, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
     {
         self.cycle_internal(
             module,
             keys,
-            None::<&GLWESecretPrepared<Vec<u8>, BE>>,
+            None::<&GLWESecretPrepared<AlignedBuf, BE>>,
             scratch,
         );
     }
@@ -435,7 +436,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
     ) where
         BRA: BlindRotationAlgo,
         Module<BE>: PhantomBootstrapModule<BRA, BE>,
-        H: Sync + BDDKeyHelper<Vec<u8>, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
+        H: Sync + BDDKeyHelper<AlignedBuf, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
         S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
     {
         self.cycle_internal(module, keys, Some(sk), scratch);
@@ -450,7 +451,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
     ) where
         BRA: BlindRotationAlgo,
         Module<BE>: PhantomBootstrapModule<BRA, BE>,
-        H: Sync + BDDKeyHelper<Vec<u8>, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
+        H: Sync + BDDKeyHelper<AlignedBuf, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
         S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
     {
         let threads = self.threads;
@@ -573,7 +574,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
     ) where
         BRA: BlindRotationAlgo,
         Module<BE>: PhantomBootstrapModule<BRA, BE>,
-        H: Sync + BDDKeyHelper<Vec<u8>, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
+        H: Sync + BDDKeyHelper<AlignedBuf, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
         S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
     {
         this_cycle_measurement.time_read_and_prepare_rom = measure_duration(|| {
@@ -695,7 +696,15 @@ impl<BE: PhantomBackend> Interpreter<BE> {
         if let (Some(sk), Some(vm_debug)) = (sk, &mut self.vm_debug) {
             vm_debug.read_instructions();
 
-            let pc_have: u32 = self.pc_fhe_uint_prepared.decrypt(module, sk, keys, scratch);
+            // Unpacks at the VM's `FheUint` width, which the RAM automorphism
+            // keys cover; `FheUintPrepared::decrypt` would unpack at the wider
+            // GGSW width, which the packing keys refuse.
+            let pc_have: u32 = {
+                let mut pc: FheUint<AlignedBuf, u32, i64> =
+                    FheUint::alloc_from_infos(module, &self.pc_fhe_uint);
+                pc.from_fhe_uint_prepared(module, &self.pc_fhe_uint_prepared, keys, scratch);
+                pc.decrypt(module, sk, scratch)
+            };
             let imm_have: u32 = self.imm_val_fhe_uint.decrypt(module, sk, scratch);
             let rs1_have: u32 = self.rs1_addr_fhe_uint.decrypt(module, sk, scratch);
             let rs2_have: u32 = self.rs2_addr_fhe_uint.decrypt(module, sk, scratch);
@@ -716,7 +725,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
             println!("READ ROM");
             let pc_val_fhe_uint_noise = self
                 .pc_fhe_uint
-                .noise(module, pc_want, sk, scratch)
+                .noise_stats(module, pc_want, sk, scratch)
                 .max()
                 .log2();
             println!(
@@ -727,7 +736,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
 
             let imm_val_fhe_uint_noise = self
                 .imm_val_fhe_uint
-                .noise(module, imm_want, sk, scratch)
+                .noise_stats(module, imm_want, sk, scratch)
                 .max()
                 .log2();
             println!(
@@ -738,7 +747,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
 
             let rs1_addr_fhe_uint_noise = self
                 .rs1_addr_fhe_uint
-                .noise(module, rs1_want, sk, scratch)
+                .noise_stats(module, rs1_want, sk, scratch)
                 .max()
                 .log2();
             println!(
@@ -748,7 +757,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
 
             let rs2_addr_fhe_uint_noise = self
                 .rs2_addr_fhe_uint
-                .noise(module, rs2_want, sk, scratch)
+                .noise_stats(module, rs2_want, sk, scratch)
                 .max()
                 .log2();
             println!(
@@ -758,7 +767,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
 
             let rd_addr_fhe_uint_noise = self
                 .rd_addr_fhe_uint
-                .noise(module, rd_want, sk, scratch)
+                .noise_stats(module, rd_want, sk, scratch)
                 .max()
                 .log2();
             println!(
@@ -768,7 +777,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
 
             let rdu_val_fhe_uint_noise = self
                 .rdu_val_fhe_uint
-                .noise(module, rdu_want, sk, scratch)
+                .noise_stats(module, rdu_want, sk, scratch)
                 .max()
                 .log2();
             println!(
@@ -778,7 +787,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
 
             let mu_val_fhe_uint_noise = self
                 .mu_val_fhe_uint
-                .noise(module, mu_want, sk, scratch)
+                .noise_stats(module, mu_want, sk, scratch)
                 .max()
                 .log2();
             println!(
@@ -788,7 +797,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
 
             let pcu_val_fhe_uint_noise = self
                 .pcu_val_fhe_uint
-                .noise(module, pcu_want, sk, scratch)
+                .noise_stats(module, pcu_want, sk, scratch)
                 .max()
                 .log2();
             println!(
@@ -817,7 +826,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
     ) where
         BRA: BlindRotationAlgo,
         Module<BE>: PhantomBootstrapModule<BRA, BE>,
-        H: Sync + BDDKeyHelper<Vec<u8>, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
+        H: Sync + BDDKeyHelper<AlignedBuf, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
         S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
     {
         this_cycle_measurement.time_read_and_prepare_registers = measure_duration(|| {
@@ -868,7 +877,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
             println!(
                 "   rs1_val : {rs1_have:08x} - {rs1_want:08x} - {:.2}",
                 self.rs1_val_fhe_uint
-                    .noise(module, rs1_want, sk, scratch)
+                    .noise_stats(module, rs1_want, sk, scratch)
                     .max()
                     .log2()
             );
@@ -876,7 +885,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
             println!(
                 "   rs2_val : {rs2_have:08x} - {rs2_want:08x} - {:.2}",
                 self.rs2_val_fhe_uint
-                    .noise(module, rs2_want, sk, scratch)
+                    .noise_stats(module, rs2_want, sk, scratch)
                     .max()
                     .log2()
             );
@@ -895,7 +904,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
     ) where
         BRA: BlindRotationAlgo,
         Module<BE>: PhantomBootstrapModule<BRA, BE>,
-        H: Sync + BDDKeyHelper<Vec<u8>, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
+        H: Sync + BDDKeyHelper<AlignedBuf, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
         S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
     {
         this_cycle_measurement.time_read_ram = measure_duration(|| {
@@ -946,7 +955,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
             println!("READ RAM");
             let ram_addr_read_noise = self
                 .ram_addr_fhe_uint
-                .noise(module, ram_addr_want, sk, scratch)
+                .noise_stats(module, ram_addr_want, sk, scratch)
                 .max()
                 .log2();
             println!(
@@ -960,7 +969,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
             );
             let ram_val_read_noise = self
                 .ram_val_fhe_uint
-                .noise(module, ram_val_want, sk, scratch)
+                .noise_stats(module, ram_val_want, sk, scratch)
                 .max()
                 .log2();
             println!(
@@ -984,22 +993,22 @@ impl<BE: PhantomBackend> Interpreter<BE> {
     ) where
         BRA: BlindRotationAlgo,
         Module<BE>: PhantomBootstrapModule<BRA, BE>,
-        H: Sync + BDDKeyHelper<Vec<u8>, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
+        H: Sync + BDDKeyHelper<AlignedBuf, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
         S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
     {
         this_cycle_measurement.time_update_registers = measure_duration(|| {
-            let rs1: &FheUintPrepared<Vec<u8>, u32, BE> = &self.rs1_val_fhe_uint_prepared;
-            let rs2: &FheUintPrepared<Vec<u8>, u32, BE> = &self.rs2_val_fhe_uint_prepared;
-            let imm: &FheUintPrepared<Vec<u8>, u32, BE> = &self.imm_val_fhe_uint_prepared;
-            let pc: &FheUintPrepared<Vec<u8>, u32, BE> = &self.pc_fhe_uint_prepared;
-            let ram_val: &FheUint<Vec<u8>, u32, i64> = &self.ram_val_fhe_uint;
+            let rs1: &FheUintPrepared<AlignedBuf, u32, BE> = &self.rs1_val_fhe_uint_prepared;
+            let rs2: &FheUintPrepared<AlignedBuf, u32, BE> = &self.rs2_val_fhe_uint_prepared;
+            let imm: &FheUintPrepared<AlignedBuf, u32, BE> = &self.imm_val_fhe_uint_prepared;
+            let pc: &FheUintPrepared<AlignedBuf, u32, BE> = &self.pc_fhe_uint_prepared;
+            let ram_val: &FheUint<AlignedBuf, u32, i64> = &self.ram_val_fhe_uint;
 
-            let mut rd_map: HashMap<u32, FheUint<Vec<u8>, u32, i64>> = HashMap::new();
+            let mut rd_map: HashMap<u32, FheUint<AlignedBuf, u32, i64>> = HashMap::new();
 
             this_cycle_measurement.time_evaluate_rd_ops = measure_duration(|| {
                 // Evaluates the arithmetic operations, one op per worker, and
                 // stores them in a map with their respective op ID.
-                let mut results: Vec<FheUint<Vec<u8>, u32, i64>> = ops
+                let mut results: Vec<FheUint<AlignedBuf, u32, i64>> = ops
                     .iter()
                     .map(|_| FheUint::alloc_from_infos(module, &self.imm_val_fhe_uint))
                     .collect();
@@ -1022,7 +1031,8 @@ impl<BE: PhantomBackend> Interpreter<BE> {
             });
 
             this_cycle_measurement.time_blind_select_rd = measure_duration(|| {
-                let mut ops_ref: HashMap<usize, &mut FheUint<Vec<u8>, u32, i64>> = HashMap::new();
+                let mut ops_ref: HashMap<usize, &mut FheUint<AlignedBuf, u32, i64>> =
+                    HashMap::new();
                 for (key, object) in rd_map.iter_mut() {
                     ops_ref.insert(*key as usize, object);
                 }
@@ -1030,11 +1040,11 @@ impl<BE: PhantomBackend> Interpreter<BE> {
                 let ops_bit_size: usize = (usize::BITS - (ops.len() - 1).leading_zeros()) as usize;
 
                 module.glwe_blind_selection(
+                    0,
+                    ops_bit_size,
                     &mut self.rd_val_fhe_uint,
                     ops_ref,
                     &self.rdu_val_fhe_uint_prepared,
-                    0,
-                    ops_bit_size,
                     scratch,
                 );
             });
@@ -1049,8 +1059,8 @@ impl<BE: PhantomBackend> Interpreter<BE> {
                     scratch,
                 );
                 self.rd_val_fhe_uint.identity_multi_thread(
-                    threads,
                     module,
+                    threads,
                     &self.rd_val_fhe_uint_prepared,
                     keys,
                     scratch,
@@ -1080,7 +1090,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
             println!("WRITE RD");
             let rd_val_fhe_uint_noise = self
                 .rd_val_fhe_uint
-                .noise(module, rd_want, sk, scratch)
+                .noise_stats(module, rd_want, sk, scratch)
                 .max()
                 .log2();
             println!(
@@ -1124,16 +1134,16 @@ impl<BE: PhantomBackend> Interpreter<BE> {
     ) where
         BRA: BlindRotationAlgo,
         Module<BE>: PhantomBootstrapModule<BRA, BE>,
-        H: Sync + BDDKeyHelper<Vec<u8>, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
+        H: Sync + BDDKeyHelper<AlignedBuf, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
         S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
     {
         this_cycle_measurement.time_update_ram = measure_duration(|| {
-            let mut res_tmp: HashMap<u32, FheUint<Vec<u8>, u32, i64>> = HashMap::new();
+            let mut res_tmp: HashMap<u32, FheUint<AlignedBuf, u32, i64>> = HashMap::new();
 
             this_cycle_measurement.time_ram_update_op_eval = measure_duration(|| {
                 // Constructs diffferent possible values that are stored back
                 for op in RAM_UPDATE_OP_LIST {
-                    let mut tmp: FheUint<Vec<u8>, u32, i64> =
+                    let mut tmp: FheUint<AlignedBuf, u32, i64> =
                         FheUint::alloc_from_infos(module, &self.imm_val_fhe_uint);
                     op.eval_enc(
                         threads,
@@ -1151,7 +1161,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
 
             this_cycle_measurement.time_blind_select_ram_value = measure_duration(|| {
                 // Blind selection of the value to store
-                let mut res_tmp_ref: HashMap<usize, &mut FheUint<Vec<u8>, u32, i64>> =
+                let mut res_tmp_ref: HashMap<usize, &mut FheUint<AlignedBuf, u32, i64>> =
                     HashMap::new();
                 for (key, object) in res_tmp.iter_mut() {
                     res_tmp_ref.insert(*key as usize, object);
@@ -1159,11 +1169,11 @@ impl<BE: PhantomBackend> Interpreter<BE> {
                 let ops_bit_size: usize =
                     (usize::BITS - (RAM_UPDATE_OP_LIST.len() - 1).leading_zeros()) as usize;
                 module.glwe_blind_selection(
+                    0,
+                    ops_bit_size,
                     &mut self.ram_val_fhe_uint,
                     res_tmp_ref,
                     &self.mu_val_fhe_uint_prepared,
-                    0,
-                    ops_bit_size,
                     scratch,
                 );
             });
@@ -1178,8 +1188,8 @@ impl<BE: PhantomBackend> Interpreter<BE> {
                     scratch,
                 );
                 self.ram_val_fhe_uint.identity_multi_thread(
-                    threads,
                     module,
+                    threads,
                     &self.ram_val_fhe_uint_prepared,
                     keys,
                     scratch,
@@ -1207,7 +1217,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
             println!(
                 "   ram_val : {ram_have:08x} - {ram_want:08x} - {:.2}",
                 self.ram_val_fhe_uint
-                    .noise(module, ram_want, sk, scratch)
+                    .noise_stats(module, ram_want, sk, scratch)
                     .max()
                     .log2()
             );
@@ -1241,7 +1251,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
     ) where
         BRA: BlindRotationAlgo,
         Module<BE>: PhantomBootstrapModule<BRA, BE>,
-        H: Sync + BDDKeyHelper<Vec<u8>, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
+        H: Sync + BDDKeyHelper<AlignedBuf, BRA, BE> + BDDKeyInfos + GetAutomorphismKey<BE>,
         S: GLWESecretPreparedToBackendRef<BE> + GLWEInfos,
     {
         this_cycle_measurement.time_update_pc = measure_duration(|| {
@@ -1267,7 +1277,7 @@ impl<BE: PhantomBackend> Interpreter<BE> {
             println!(
                 "   pc_val  : {pc_have:08x} - {pc_want:08x} - {:.2}",
                 self.pc_fhe_uint
-                    .noise(module, pc_want, sk, scratch)
+                    .noise_stats(module, pc_want, sk, scratch)
                     .max()
                     .log2()
             );

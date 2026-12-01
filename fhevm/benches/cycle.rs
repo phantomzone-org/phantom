@@ -15,13 +15,14 @@ use std::env;
     target_feature = "fma"
 ))]
 use poulpy_cpu_avx::{FFT64Avx, FFT64AvxRayon};
-use poulpy_cpu_ref::FFT64Ref;
+use poulpy_cpu_portable::FFT64Portable;
 
 use poulpy_bin_fhe::blind_rotation::{BlindRotationAlgo, CGGI};
 use poulpy_core::layouts::{GLWESecret, GLWESecretPrepared, LWESecret};
 use poulpy_hal::{
     layouts::{Module, ScratchOwned},
     source::Source,
+    AlignedBuf,
 };
 use std::hint::black_box;
 
@@ -54,7 +55,7 @@ fn benc_cycle_with_backend(c: &mut Criterion) {
     println!("Running benchmark with {backend} backend");
 
     match backend.as_str() {
-        "fft64-ref" => benc_cycle::<CGGI, FFT64Ref>(c, "fft64_ref", threads),
+        "fft64-ref" => benc_cycle::<CGGI, FFT64Portable>(c, "fft64_ref", threads),
         #[cfg(all(
             target_arch = "x86_64",
             target_feature = "avx2",
@@ -104,9 +105,9 @@ pub fn benc_cycle<BRA: BlindRotationAlgo, BE: PhantomBackend>(
     let mut scratch: ScratchOwned<BE> = ScratchOwned::alloc(1 << 24);
 
     // Generates a new secret-key along with the public evaluation keys.
-    let mut sk_glwe: GLWESecret<Vec<u8>, i64> = module.glwe_secret_alloc(params.rank());
+    let mut sk_glwe: GLWESecret<AlignedBuf, i64> = module.glwe_secret_alloc(params.rank());
     module.glwe_secret_fill_ternary_prob(&mut sk_glwe, 0.5, &mut source_xs);
-    let mut sk_lwe: LWESecret<Vec<u8>, i64> = module.lwe_secret_alloc(params.n_lwe());
+    let mut sk_lwe: LWESecret<AlignedBuf, i64> = module.lwe_secret_alloc(params.n_lwe());
     module.lwe_secret_fill_binary_block(&mut sk_lwe, params.lwe_block_size(), &mut source_xs);
 
     let mut interpreter: Interpreter<BE> =
@@ -117,7 +118,7 @@ pub fn benc_cycle<BRA: BlindRotationAlgo, BE: PhantomBackend>(
         instructions.add(*inst);
     }
 
-    let mut sk_glwe_prepared: GLWESecretPrepared<Vec<u8>, BE> =
+    let mut sk_glwe_prepared: GLWESecretPrepared<AlignedBuf, BE> =
         module.glwe_secret_prepared_alloc(params.rank());
     module.glwe_secret_prepare(&mut sk_glwe_prepared, &sk_glwe);
 
@@ -141,10 +142,10 @@ pub fn benc_cycle<BRA: BlindRotationAlgo, BE: PhantomBackend>(
 
     let mut scratch: ScratchOwned<BE> = ScratchOwned::alloc(1 << 28);
 
-    let key: VMKeys<Vec<u8>, BRA> =
+    let key: VMKeys<AlignedBuf, BRA> =
         VMKeys::encrypt_sk(&params, &sk_lwe, &sk_glwe, &mut source_xa, &mut source_xe);
 
-    let mut key_prepared: VMKeysPrepared<Vec<u8>, BRA, BE> = VMKeysPrepared::alloc(&params);
+    let mut key_prepared: VMKeysPrepared<AlignedBuf, BRA, BE> = VMKeysPrepared::alloc(&params);
     key_prepared.prepare(module, &key, &mut scratch.borrow());
 
     interpreter.set_verbose_timings(false);
