@@ -15,4 +15,8 @@ poulpy-cpu-portable = {version = "0.10.0", features = ["enable-bin-fhe"]}
 # `enable-avx` requires RUSTFLAGS="-C target-feature=+avx2,+fma"; `enable-rayon`
 # adds the rayon-scheduled `FFT64AvxRayon` backend (PHANTOM_BACKEND=fft64-avx-rayon).
 poulpy-cpu-avx = {version = "0.10.0", features = ["enable-avx", "enable-rayon", "enable-bin-fhe"]}
+# `enable-avx512f` refuses to compile without AVX-512F, so the member crates depend on it
+# only in builds with RUSTFLAGS="-C target-feature=+avx512f" (which implies AVX2/FMA); it
+# adds `FFT64Avx512` and `FFT64Avx512Rayon` (PHANTOM_BACKEND=fft64-avx512[-rayon]).
+poulpy-cpu-avx512 = {version = "0.10.0", features = ["enable-avx512f", "enable-rayon", "enable-bin-fhe"]}
 poulpy-bin-fhe = {version = "0.10.0"}

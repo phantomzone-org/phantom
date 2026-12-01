@@ -15,6 +15,8 @@ use std::env;
     target_feature = "fma"
 ))]
 use poulpy_cpu_avx::{FFT64Avx, FFT64AvxRayon};
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+use poulpy_cpu_avx512::{FFT64Avx512, FFT64Avx512Rayon};
 use poulpy_cpu_portable::FFT64Portable;
 
 use poulpy_bin_fhe::blind_rotation::{BlindRotationAlgo, CGGI};
@@ -37,7 +39,8 @@ fn benc_cycle_with_backend(c: &mut Criterion) {
     println!("Using {} threads", threads);
 
     // PHANTOM_BACKEND selects the backend: fft64-ref, fft64-avx (default when
-    // the build has AVX2/FMA) or fft64-avx-rayon.
+    // the build has AVX2/FMA), fft64-avx-rayon, fft64-avx512 or fft64-avx512-rayon
+    // (the last two when the build has AVX-512F).
     let has_avx = cfg!(all(
         target_arch = "x86_64",
         target_feature = "avx2",
@@ -72,6 +75,15 @@ fn benc_cycle_with_backend(c: &mut Criterion) {
                 .num_threads(threads)
                 .build_global();
             benc_cycle::<CGGI, FFT64AvxRayon>(c, "fft64_avx_rayon", threads)
+        }
+        #[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+        "fft64-avx512" => benc_cycle::<CGGI, FFT64Avx512>(c, "fft64_avx512", threads),
+        #[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+        "fft64-avx512-rayon" => {
+            let _ = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build_global();
+            benc_cycle::<CGGI, FFT64Avx512Rayon>(c, "fft64_avx512_rayon", threads)
         }
         other => panic!("PHANTOM_BACKEND={other}: unknown or unavailable in this build"),
     }

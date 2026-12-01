@@ -20,6 +20,8 @@ use poulpy_core::layouts::{GLWESecret, GLWESecretPrepared, LWESecret};
     target_feature = "fma"
 ))]
 use poulpy_cpu_avx::{FFT64Avx, FFT64AvxRayon};
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+use poulpy_cpu_avx512::{FFT64Avx512, FFT64Avx512Rayon};
 use poulpy_cpu_portable::FFT64Portable;
 use poulpy_hal::{
     layouts::{Module, ScratchOwned},
@@ -107,11 +109,15 @@ pub const HAS_AVX: bool = cfg!(all(
     target_feature = "fma"
 ));
 
+/// Whether this build carries the AVX-512 backends (`RUSTFLAGS="-C target-feature=+avx512f"`,
+/// which implies AVX2 and FMA).
+pub const HAS_AVX512: bool = cfg!(all(target_arch = "x86_64", target_feature = "avx512f"));
+
 /// The poulpy backend the encrypted VM runs on.
 ///
-/// Selected with `PHANTOM_BACKEND` (`fft64-ref`, `fft64-avx`, `fft64-avx-rayon`);
-/// the default is the fastest available one, `fft64-avx` when the build has AVX2
-/// and FMA, `fft64-ref` otherwise.
+/// Selected with `PHANTOM_BACKEND` (`fft64-ref`, `fft64-avx`, `fft64-avx-rayon`,
+/// `fft64-avx512`, `fft64-avx512-rayon`); the default is
+/// [`Backend::default_backend`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
     /// Portable backend; Phantom's own loops are multi-threaded, poulpy's are serial.
@@ -121,6 +127,10 @@ pub enum Backend {
     /// AVX2/FMA backend scheduled by rayon: every parallel loop, Phantom's and
     /// poulpy's, runs on a rayon pool of `PHANTOM_THREADS` threads.
     Fft64AvxRayon,
+    /// AVX-512F backend; Phantom's own loops are multi-threaded, poulpy's are serial.
+    Fft64Avx512,
+    /// AVX-512F backend scheduled by rayon, as [`Backend::Fft64AvxRayon`].
+    Fft64Avx512Rayon,
 }
 
 impl Backend {
@@ -131,6 +141,8 @@ impl Backend {
             Backend::Fft64Ref => "fft64-ref",
             Backend::Fft64Avx => "fft64-avx",
             Backend::Fft64AvxRayon => "fft64-avx-rayon",
+            Backend::Fft64Avx512 => "fft64-avx512",
+            Backend::Fft64Avx512Rayon => "fft64-avx512-rayon",
         }
     }
 
@@ -139,6 +151,8 @@ impl Backend {
             "fft64-ref" | "ref" => Some(Backend::Fft64Ref),
             "fft64-avx" | "avx" => Some(Backend::Fft64Avx),
             "fft64-avx-rayon" | "avx-rayon" | "rayon" => Some(Backend::Fft64AvxRayon),
+            "fft64-avx512" | "avx512" => Some(Backend::Fft64Avx512),
+            "fft64-avx512-rayon" | "avx512-rayon" => Some(Backend::Fft64Avx512Rayon),
             _ => None,
         }
     }
@@ -147,10 +161,24 @@ impl Backend {
         match self {
             Backend::Fft64Ref => true,
             Backend::Fft64Avx | Backend::Fft64AvxRayon => HAS_AVX,
+            Backend::Fft64Avx512 | Backend::Fft64Avx512Rayon => HAS_AVX512,
         }
     }
 
-    /// The fastest backend this build supports.
+    /// The `-C target-feature` a build needs to carry this backend.
+    pub fn target_features(self) -> &'static str {
+        match self {
+            Backend::Fft64Ref => "",
+            Backend::Fft64Avx | Backend::Fft64AvxRayon => "+avx2,+fma",
+            Backend::Fft64Avx512 | Backend::Fft64Avx512Rayon => "+avx512f",
+        }
+    }
+
+    /// The default backend: `fft64-avx` when the build has AVX2/FMA, AVX-512
+    /// builds included, `fft64-ref` otherwise.
+    ///
+    /// `fft64-avx512` is opt-in: on an AMD Zen 4 CPU, which executes AVX-512 as
+    /// two 256-bit halves, it measured no faster than `fft64-avx` per cycle.
     pub fn default_backend() -> Self {
         if HAS_AVX {
             Backend::Fft64Avx
@@ -163,21 +191,23 @@ impl Backend {
     ///
     /// # Panics
     ///
-    /// Panics on an unknown name, or on an AVX backend in a build without AVX2/FMA.
+    /// Panics on an unknown name, or on a backend this build does not carry.
     pub fn from_env() -> Self {
         match std::env::var(Self::ENV) {
             Ok(name) => {
                 let backend = Self::parse(&name).unwrap_or_else(|| {
                     panic!(
-                        "{}={name:?}: expected fft64-ref, fft64-avx or fft64-avx-rayon",
+                        "{}={name:?}: expected fft64-ref, fft64-avx, fft64-avx-rayon, \
+                         fft64-avx512 or fft64-avx512-rayon",
                         Self::ENV
                     )
                 });
                 assert!(
                     backend.is_available(),
-                    "{}={}: this build has no AVX2/FMA support, rebuild with RUSTFLAGS=\"-C target-feature=+avx2,+fma\"",
+                    "{}={}: not in this build, rebuild with RUSTFLAGS=\"-C target-feature={}\"",
                     Self::ENV,
-                    backend.name()
+                    backend.name(),
+                    backend.target_features()
                 );
                 backend
             }
@@ -354,6 +384,14 @@ where
     }
 }
 
+/// Sizes rayon's global pool, on which poulpy's rayon backends schedule, to
+/// `threads` (once: a later call is a no-op).
+fn init_global_rayon_pool(threads: usize) {
+    let _ = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build_global();
+}
+
 /// The encrypted VM, on the backend chosen at construction (see [`Backend`]).
 pub enum EncryptedVM {
     Fft64Ref(Box<EncryptedVMImpl<FFT64Portable>>),
@@ -369,6 +407,10 @@ pub enum EncryptedVM {
         target_feature = "fma"
     ))]
     Fft64AvxRayon(Box<EncryptedVMImpl<FFT64AvxRayon>>),
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+    Fft64Avx512(Box<EncryptedVMImpl<FFT64Avx512>>),
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+    Fft64Avx512Rayon(Box<EncryptedVMImpl<FFT64Avx512Rayon>>),
 }
 
 macro_rules! dispatch {
@@ -387,6 +429,10 @@ macro_rules! dispatch {
                 target_feature = "fma"
             ))]
             EncryptedVM::Fft64AvxRayon($vm) => $body,
+            #[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+            EncryptedVM::Fft64Avx512($vm) => $body,
+            #[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+            EncryptedVM::Fft64Avx512Rayon($vm) => $body,
         }
     };
 }
@@ -407,6 +453,10 @@ impl EncryptedVM {
                 target_feature = "fma"
             ))]
             EncryptedVM::Fft64AvxRayon(_) => Backend::Fft64AvxRayon,
+            #[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+            EncryptedVM::Fft64Avx512(_) => Backend::Fft64Avx512,
+            #[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+            EncryptedVM::Fft64Avx512Rayon(_) => Backend::Fft64Avx512Rayon,
         }
     }
 
@@ -632,11 +682,7 @@ impl Phantom {
                 target_feature = "fma"
             ))]
             Backend::Fft64AvxRayon => {
-                // poulpy's rayon backend schedules on the global pool; size it
-                // once to the requested thread count (a later call is a no-op).
-                let _ = rayon::ThreadPoolBuilder::new()
-                    .num_threads(options.threads)
-                    .build_global();
+                init_global_rayon_pool(options.threads);
                 EncryptedVM::Fft64AvxRayon(Box::new(EncryptedVMImpl::new(
                     self,
                     &parser,
@@ -645,14 +691,31 @@ impl Phantom {
                     options,
                 )))
             }
-            #[cfg(not(all(
-                target_arch = "x86_64",
-                target_feature = "avx2",
-                target_feature = "fma"
-            )))]
+            #[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+            Backend::Fft64Avx512 => EncryptedVM::Fft64Avx512(Box::new(EncryptedVMImpl::new(
+                self,
+                &parser,
+                &ram_data_u32,
+                max_cycles,
+                options,
+            ))),
+            #[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+            Backend::Fft64Avx512Rayon => {
+                init_global_rayon_pool(options.threads);
+                EncryptedVM::Fft64Avx512Rayon(Box::new(EncryptedVMImpl::new(
+                    self,
+                    &parser,
+                    &ram_data_u32,
+                    max_cycles,
+                    options,
+                )))
+            }
+            // Backends this build does not carry; unreachable in a build with all of them.
+            #[allow(unreachable_patterns)]
             other => panic!(
-                "{} is not available in this build (no AVX2/FMA)",
-                other.name()
+                "{} is not available in this build, rebuild with RUSTFLAGS=\"-C target-feature={}\"",
+                other.name(),
+                other.target_features()
             ),
         }
     }

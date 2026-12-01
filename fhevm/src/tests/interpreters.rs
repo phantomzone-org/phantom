@@ -21,6 +21,12 @@ fn test_interpreter_init_one_instruction_fft64_ref() {
     test_interpreter_init_one_instruction::<CGGI, FFT64Portable>()
 }
 
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+#[test]
+fn test_interpreter_init_one_instruction_fft64_avx512() {
+    test_interpreter_init_one_instruction::<CGGI, poulpy_cpu_avx512::FFT64Avx512>()
+}
+
 pub fn test_interpreter_init_one_instruction<BRA: BlindRotationAlgo, BE: PhantomBackend>()
 where
     Module<BE>: ModuleNew<BE> + PhantomBootstrapModule<BRA, BE>,
@@ -111,6 +117,12 @@ fn test_interpreter_init_one_op_fft64_ref() {
     test_interpreter_init_one_op::<CGGI, FFT64Portable>()
 }
 
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+#[test]
+fn test_interpreter_init_one_op_fft64_avx512() {
+    test_interpreter_init_one_op::<CGGI, poulpy_cpu_avx512::FFT64Avx512>()
+}
+
 pub fn test_interpreter_init_one_op<BRA: BlindRotationAlgo, BE: PhantomBackend>()
 where
     Module<BE>: ModuleNew<BE> + PhantomBootstrapModule<BRA, BE>,
@@ -194,6 +206,12 @@ where
 #[test]
 fn test_interpreter_init_many_instructions_fft64_ref() {
     test_interpreter_init_many_instructions::<CGGI, FFT64Portable>()
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+#[test]
+fn test_interpreter_init_many_instructions_fft64_avx512() {
+    test_interpreter_init_many_instructions::<CGGI, poulpy_cpu_avx512::FFT64Avx512>()
 }
 
 fn test_interpreter_init_many_instructions<BRA: BlindRotationAlgo, BE: PhantomBackend>()
@@ -280,6 +298,12 @@ where
 #[test]
 fn test_interpreter_cycle_single_instruction_noop_fft64_ref() {
     test_interpreter_cycle_single_instruction_noop::<CGGI, FFT64Portable>();
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+#[test]
+fn test_interpreter_cycle_single_instruction_noop_fft64_avx512() {
+    test_interpreter_cycle_single_instruction_noop::<CGGI, poulpy_cpu_avx512::FFT64Avx512>()
 }
 
 fn test_interpreter_cycle_single_instruction_noop<BRA: BlindRotationAlgo, BE: PhantomBackend>()

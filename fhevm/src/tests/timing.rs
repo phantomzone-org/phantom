@@ -24,6 +24,13 @@ fn timing_fft64_avx() {
     timing::<CGGI, FFT64Avx>("FFT64Avx");
 }
 
+#[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
+#[test]
+#[ignore]
+fn timing_fft64_avx512() {
+    timing::<CGGI, poulpy_cpu_avx512::FFT64Avx512>("FFT64Avx512");
+}
+
 fn timing<BRA: BlindRotationAlgo, BE: PhantomBackend>(label: &str)
 where
     Module<BE>: ModuleNew<BE> + PhantomBootstrapModule<BRA, BE>,

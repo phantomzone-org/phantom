@@ -63,6 +63,9 @@ PHANTOM_THREADS=[# of threads] cargo bench --package fhevm --bench cycle
 
 # With AVX2 and FMA support
 RUSTFLAGS="-C target-feature=+avx2,+fma" PHANTOM_THREADS=[# of threads] cargo bench --package fhevm --bench cycle
+
+# With AVX-512F support (implies AVX2 and FMA, so the AVX2 backends stay available)
+RUSTFLAGS="-C target-feature=+avx512f" PHANTOM_BACKEND=fft64-avx512 PHANTOM_THREADS=[# of threads] cargo bench --package fhevm --bench cycle
 ```
 
 `PHANTOM_THREADS` sets the number of worker threads and `PHANTOM_BACKEND` selects the
@@ -73,6 +76,15 @@ RUSTFLAGS="-C target-feature=+avx2,+fma" PHANTOM_THREADS=[# of threads] cargo be
 | `fft64-avx` (default with AVX2/FMA) | `FFT64Avx` | Phantom's own loops on `std` threads; poulpy's operations serial |
 | `fft64-avx-rayon` | `FFT64AvxRayon` | every loop, Phantom's and poulpy's, on a rayon pool of `PHANTOM_THREADS` threads |
 | `fft64-ref` (default otherwise) | `FFT64Portable` | as `fft64-avx`, portable |
+| `fft64-avx512` | `FFT64Avx512` | as `fft64-avx`; needs a build with `+avx512f` |
+| `fft64-avx512-rayon` | `FFT64Avx512Rayon` | as `fft64-avx-rayon`; needs a build with `+avx512f` |
+
+The AVX-512 backends are compiled in only when `RUSTFLAGS` enables `avx512f` (for example
+`-C target-feature=+avx512f` or `-C target-cpu=native` on an AVX-512 CPU), so other builds
+are unaffected. They are opt-in: on an AMD Ryzen Threadripper PRO 7965WX (Zen 4, which
+executes AVX-512 as two 256-bit halves) a cycle took 1.01 s on `fft64-avx512` and 1.03 s on
+`fft64-avx` at 16 threads, a difference within noise. CPUs with full-width AVX-512 units
+may differ.
 
 At Phantom's ring size (N = 1024) the rayon backend is much slower than `fft64-avx` with
 Phantom's own threads (measured on the template program with poulpy 0.8.3: 12 s versus

@@ -195,6 +195,7 @@ dependencies = [
  "poulpy-bin-fhe",
  "poulpy-core",
  "poulpy-cpu-avx",
+ "poulpy-cpu-avx512",
  "poulpy-cpu-portable",
  "poulpy-hal",
  "rayon",
@@ -469,6 +470,7 @@ dependencies = [
  "poulpy-bin-fhe",
  "poulpy-core",
  "poulpy-cpu-avx",
+ "poulpy-cpu-avx512",
  "poulpy-cpu-portable",
  "poulpy-hal",
  "rand_core",
@@ -1007,6 +1009,30 @@ dependencies = [
  "rand_chacha",
  "rand_core",
  "rand_distr",
+]
+
+[[package]]
+name = "poulpy-cpu-avx512"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "484f47d0f992c00588a63d18e5eb0b9b7db90e53dce205603478c3a654dbc9c2"
+dependencies = [
+ "bytemuck",
+ "byteorder",
+ "itertools 0.15.0",
+ "libc",
+ "once_cell",
+ "paste",
+ "poulpy-bin-fhe",
+ "poulpy-core",
+ "poulpy-cpu-portable",
+ "poulpy-cpu-rayon",
+ "poulpy-hal",
+ "rand",
+ "rand_chacha",
+ "rand_core",
+ "rand_distr",
+ "rayon",
 ]
 
 [[package]]

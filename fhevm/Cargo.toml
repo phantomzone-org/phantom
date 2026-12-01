@@ -20,6 +20,11 @@ criterion = "0.7.0"
 rayon = "1.11.0"
 plotters = { version = "0.3.6", features = ["svg_backend"] }
 
+# The AVX-512 backends for the tests and benchmarks, only in builds with
+# RUSTFLAGS="-C target-feature=+avx512f".
+[target.'cfg(all(target_arch = "x86_64", target_feature = "avx512f"))'.dev-dependencies]
+poulpy-cpu-avx512 = {workspace = true}
+
 [profile.release]
 debug = true
 
